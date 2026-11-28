@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/KDF5000/relay"
 	"github.com/KDF5000/relay/runtime/agentcli"
@@ -52,8 +51,7 @@ type acpClient struct {
 	updates          *acpEvents
 	execution        relay.Execution
 	active           bool
-	replaySessionID  string
-	replayComplete   bool
+	canResume        bool
 	lifecycle        *acpLifecycle
 	sessionID        string
 	mode             string
@@ -62,7 +60,6 @@ type acpClient struct {
 	fullyIdle        bool
 	stopError        string
 	waitedBackground bool
-	snapshot         *strings.Builder
 }
 
 func (c *acpClient) setActive(sessionID string, active bool) {
@@ -225,18 +222,6 @@ func (c *acpClient) handle(ctx context.Context, message rpcMessage) error {
 			return nil
 		}
 		update, _ := params["update"].(map[string]any)
-		if c.snapshot != nil && stringField(params, "sessionId") == c.sessionID {
-			switch stringField(update, "sessionUpdate") {
-			case "user_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update":
-				c.snapshot.Reset()
-			case "agent_message_chunk":
-				content, _ := update["content"].(map[string]any)
-				c.snapshot.WriteString(stringField(content, "text"))
-			}
-		}
-		if stringField(update, "sessionUpdate") == "session_info_update" && stringField(params, "sessionId") == c.replaySessionID {
-			c.replayComplete = true
-		}
 		if stringField(update, "sessionUpdate") == "config_option_update" {
 			c.updates.options, _ = update["configOptions"].([]any)
 		}
@@ -373,18 +358,21 @@ func (e Executor) executeACP(ctx context.Context, execution relay.Execution) (re
 		return relay.Result{}, errors.New("relay antigravity: unsupported ACP protocol version")
 	}
 	caps, _ := init["agentCapabilities"].(map[string]any)
+	c.canResume = supportsSessionResume(caps)
 	sessionID := ""
 	sessionParams := map[string]any{"cwd": run.WorkDir, "mcpServers": []any{}}
 	resuming := execution.RuntimeSessionID != "" && !config.Ephemeral
 	var session map[string]any
 	if resuming {
-		supportsLoad, _ := caps["loadSession"].(bool)
-		if !supportsLoad {
-			return relay.Result{}, errors.New("relay antigravity: ACP server does not support session/load")
+		if !c.canResume {
+			c.close()
+			return e.recoverSession(ctx, execution, "AGY ACP does not support history-free session/resume")
 		}
-		c.replaySessionID = execution.RuntimeSessionID
 		sessionParams["sessionId"] = execution.RuntimeSessionID
-		session, err = c.call(ctx, "session/load", sessionParams)
+		// session_info_update only reports metadata. AGY can send it before
+		// history replay starts, so it cannot fence session/load. Relay already
+		// owns the conversation history and uses history-free resume instead.
+		session, err = c.call(ctx, "session/resume", sessionParams)
 		if err != nil {
 			if ctx.Err() != nil {
 				return relay.Result{}, ctx.Err()
@@ -393,19 +381,17 @@ func (e Executor) executeACP(ctx context.Context, execution relay.Execution) (re
 				c.close()
 				return e.recoverSession(ctx, execution, err.Error())
 			}
+			var rpcErr *rpcError
+			if errors.As(err, &rpcErr) && rpcErr.Code == -32601 {
+				c.close()
+				return e.recoverSession(ctx, execution, "AGY advertised session/resume but did not implement it")
+			}
 			return relay.Result{}, err
 		}
 		sessionID = execution.RuntimeSessionID
 		if returned := stringField(session, "sessionId"); returned != "" && returned != sessionID {
 			c.close()
-			return e.recoverSession(ctx, execution, "requested conversation was not loaded")
-		}
-		if err := c.waitForReplay(ctx); err != nil {
-			if ctx.Err() != nil {
-				return relay.Result{}, ctx.Err()
-			}
-			c.close()
-			return e.recoverSession(ctx, execution, err.Error())
+			return e.recoverSession(ctx, execution, "requested conversation was not resumed")
 		}
 	} else {
 		session, err = c.call(ctx, "session/new", sessionParams)
@@ -469,7 +455,7 @@ func (e Executor) executeACP(ctx context.Context, execution relay.Execution) (re
 	c.setActive(sessionID, true)
 	result, err := c.call(ctx, "session/prompt", map[string]any{"sessionId": sessionID, "prompt": prompt})
 	if err != nil {
-		// agy can acknowledge session/load for a deleted trajectory and report the
+		// agy can acknowledge a resume for a deleted trajectory and report the
 		// lookup failure only when it tries to submit the prompt. Recover solely on
 		// this explicit rejection, before any thinking, reply, tool or approval.
 		if resuming && !c.updates.hasActivity && strings.Contains(strings.ToLower(err.Error()), "trajectory not found") {
@@ -519,27 +505,13 @@ func (e Executor) executeACP(ctx context.Context, execution relay.Execution) (re
 	return answer, nil
 }
 
-// agy 1.5.14 acknowledges session/load before its asynchronous history replay
-// finishes. session_info_update is emitted after that replay. Wait for that
-// session's update before sending a prompt; a delay or user echo is not a fence.
-func (c *acpClient) waitForReplay(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	for !c.replayComplete {
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("relay antigravity: session replay did not finish: %w", ctx.Err())
-		case read := <-c.incoming:
-			if read.err != nil {
-				return fmt.Errorf("relay antigravity: session replay stream ended: %w", read.err)
-			}
-			if read.message.Method == "" {
-				return errors.New("relay antigravity: unexpected response during session replay")
-			}
-			if err := c.handleRead(ctx, read); err != nil {
-				return err
+func supportsSessionResume(caps map[string]any) bool {
+	for _, key := range []string{"sessionCapabilities", "session_capabilities"} {
+		if sessions, ok := caps[key].(map[string]any); ok {
+			if resume, exists := sessions["resume"]; exists && resume != nil && resume != false {
+				return true
 			}
 		}
 	}
-	return nil
+	return false
 }

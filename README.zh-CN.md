@@ -410,7 +410,7 @@ Host 产品可以通过 Binding 暴露自己的 Capability，而 Relay Core 不�
 和领取任务传输，目前优化的是磁盘安装。旧版本暂不自动清理，请仅在没有运行中
 任务引用时手动清理缓存。
 
-Antigravity（`agy`，provider/kind 为 `antigravity`，kind 也支持 `agy`）默认通过 `agy acp` 执行。思考片段、流式回复和工具调用分别转为 Relay 的 reasoning/message/item 事件；CLI 支持图片时通过 ACP 图片块传入。原生会话通过 `session/load` 续接；Relay 等待 agy 在历史回放结束后发送的 `session_info_update`，再提交新的问题，避免加载响应之后继续回放的旧内容混入当前轮。会话丢失或恢复后的轮次空结束，且当前轮尚未开始执行时，用 Host 提供的完整历史恢复。已有 Headless 会话 ID 也可以续接。通过 `agy models` 发现模型，`model` 与 `reasoning_effort` 分别选择模型与思考级别。CLI 不公开默认模型，需要配置 `model` 才能声明默认值。指令使用 `AGENTS.md`，请先以 Node 的系统用户运行交互式 `agy` 完成登录。
+Antigravity（`agy`，provider/kind 为 `antigravity`，kind 也支持 `agy`）默认通过 `agy acp` 执行。思考片段、流式回复和工具调用分别转为 Relay 的 reasoning/message/item 事件；CLI 支持图片时通过 ACP 图片块传入。原生会话通过不回放历史的 `session/resume` 续接；`session_info_update` 只是元数据更新，不再用于判断回放完成。不支持该恢复能力时，Relay 在发送任何新问题之前用 Host 的恢复上下文创建新原生会话，不退回历史回放路径。会话丢失或恢复后的轮次空结束，且当前轮尚未开始执行时，用 Host 提供的完整历史恢复。已有 Headless 会话 ID 也可以续接。通过 `agy models` 发现模型，`model` 与 `reasoning_effort` 分别选择模型与思考级别。CLI 不公开默认模型，需要配置 `model` 才能声明默认值。指令使用 `AGENTS.md`，请先以 Node 的系统用户运行交互式 `agy` 完成登录。
 
 AGY ACP 执行使用安装包中的 `relay-tool`，通过带鉴权的本机 HTTP 转发原生 `PreInvocation` / `Stop` 生命周期通知。Relay 临时添加独立的自定义配置目录，保留用户已有 hooks，执行结束后清理。内部子 Agent 尚未结束时，前台 `end_turn` 不会将 Relay Run 标成完成；进程与审批通道继续保留，直到主 Agent 报告 `fullyIdle` 且最终输出已接收完毕。缺少生命周期通知时会明确失败，不会把“等待结果”的回复误报成完成。请使用安装命令一起更新 `relay-node` 和 `relay-tool`。若前台 ACP 用量快照未覆盖后续后台回合，token 用量标为 partial。
 

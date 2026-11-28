@@ -39,24 +39,29 @@ for line in sys.stdin:
  method=r['method'];p=r.get('params',{})
  with open('.relay/rpc.jsonl','a') as f:f.write(json.dumps(r)+'\n')
  answer={}
- if method=='initialize': answer={'protocolVersion':1,'agentCapabilities':{'loadSession':True,'promptCapabilities':{'image':True}}}
- elif method=='session/load':
+ if method=='initialize':
+  caps={'loadSession':True,'promptCapabilities':{'image':True}}
+  if scenario!='no-resume':caps['sessionCapabilities']={'resume':{}}
+  answer={'protocolVersion':1,'agentCapabilities':caps}
+ elif method=='session/resume':
   loaded=True;native_id=p['sessionId']
-  if scenario.startswith('background'):
-   if scenario=='background-late-snapshot':
-    text('agent_message_chunk','HISTORICAL ANSWER')
-    send({'jsonrpc':'2.0','id':r['id'],'result':{'sessionId':native_id}})
-    time.sleep(.1)
-   text('user_message_chunk','current user request')
-   if scenario!='background-empty':text('agent_message_chunk','CHILD_RESULT')
-   if scenario!='background-late-snapshot':send({'jsonrpc':'2.0','id':r['id'],'result':{'sessionId':native_id}})
-   update({'sessionUpdate':'session_info_update'})
-   continue
+  if scenario=='resume-hang':time.sleep(60);continue
+  if scenario=='resume-not-implemented':
+   send({'jsonrpc':'2.0','id':r['id'],'error':{'code':-32601,'message':'Method not found'}});continue
   if p['sessionId']=='missing' and scenario not in ('late-missing','late-failure'):
    send({'jsonrpc':'2.0','id':r['id'],'error':{'code':-32000,'message':'conversation not found'}});continue
+  answer={'sessionId':'different' if scenario=='mismatch' else p['sessionId'],'configOptions':[{'id':'thought_level','category':'thought_level'}]}
+  if scenario=='background-late-reply':
+   text('agent_message_chunk','CHILD_RESULT')
+ elif method=='session/load':
+  loaded=True;native_id=p['sessionId']
+  update({'sessionUpdate':'session_info_update','title':'Historical conversation'})
+  send({'jsonrpc':'2.0','id':r['id'],'result':{'sessionId':native_id}})
+  time.sleep(.1)
   text('agent_thought_chunk','HISTORICAL THINKING')
   text('agent_message_chunk','HISTORICAL ANSWER')
-  answer={'sessionId':'different' if scenario=='mismatch' else p['sessionId'],'configOptions':[{'id':'thought_level','category':'thought_level'}]}
+  update({'sessionUpdate':'tool_call','toolCallId':'old-tool','kind':'execute','title':'OLD COMMAND','status':'completed'})
+  continue
  elif method=='session/new': answer={'sessionId':'native-session','configOptions':[{'id':'thought_level','category':'thought_level'}]}
  elif method=='session/set_model' and scenario=='invalid-model':
   send({'jsonrpc':'2.0','id':r['id'],'error':{'code':-32602,'message':'unknown model'}});continue
@@ -83,7 +88,7 @@ for line in sys.stdin:
    if scenario=='background-approval':
     send({'jsonrpc':'2.0','id':'permission-id','method':'session/request_permission','params':{'sessionId':native_id,'toolCall':{'title':'Finish child work'},'options':[{'optionId':'once','kind':'allow_once'}]}})
     with open('.relay/background-permission.json','w') as f:json.dump(json.loads(sys.stdin.readline()),f)
-   if scenario!='background-empty':text('agent_message_chunk','CHILD_RESULT')
+   if scenario not in ('background-empty','background-late-reply'):text('agent_message_chunk','CHILD_RESULT')
    if scenario=='background-order':update({'sessionUpdate':'usage_update','used':20,'size':100})
    hook('Stop',idle=True,reason='NO_TOOL_CALL')
    if scenario!='background-order':update({'sessionUpdate':'usage_update','used':20,'size':100})
@@ -112,14 +117,6 @@ for line in sys.stdin:
    text('agent_message_chunk','answer')
   answer={'stopReason':'cancelled' if scenario=='cancelled' else 'end_turn','usage':{'inputTokens':100,'outputTokens':20,'thoughtTokens':10,'cachedReadTokens':5,'totalTokens':120}}
  send({'jsonrpc':'2.0','id':r['id'],'result':answer})
- if method=='session/load':
-  if scenario=='late-history':
-   time.sleep(.1)
-   send({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'another-session','update':{'sessionUpdate':'session_info_update'}}})
-   text('agent_thought_chunk','DELAYED HISTORICAL THINKING')
-   text('agent_message_chunk','DELAYED HISTORICAL ANSWER')
-   update({'sessionUpdate':'tool_call','toolCallId':'old-tool','kind':'execute','title':'OLD COMMAND','status':'completed'})
-  if scenario!='missing-replay-end':update({'sessionUpdate':'session_info_update'})
 `
 
 func acpTestFixture(t *testing.T, scenario string) (antigravity.Executor, relay.Execution) {
@@ -139,7 +136,7 @@ func acpTestFixture(t *testing.T, scenario string) (antigravity.Executor, relay.
 }
 
 func TestACPWaitsForNativeSubagents(t *testing.T) {
-	for _, scenario := range []string{"background", "background-order", "background-late-snapshot", "background-foreground", "background-empty", "background-missing", "background-error", "background-cancel", "background-approval"} {
+	for _, scenario := range []string{"background", "background-order", "background-late-reply", "background-foreground", "background-empty", "background-missing", "background-error", "background-cancel", "background-approval"} {
 		t.Run(scenario, func(t *testing.T) {
 			executor, execution := acpTestFixture(t, scenario)
 			var final, waiting bool
@@ -175,6 +172,9 @@ func TestACPWaitsForNativeSubagents(t *testing.T) {
 			}
 			promptCount := 0
 			for _, call := range calls(t, execution) {
+				if call["method"] == "session/load" {
+					t.Fatal("background completion replayed historical conversation")
+				}
 				if call["method"] == "session/prompt" {
 					promptCount++
 				}
@@ -423,17 +423,89 @@ func TestACPLateReplayAndEmptyResume(t *testing.T) {
 	}
 }
 
-func TestACPReplayWaitIsCancellable(t *testing.T) {
-	executor, execution := acpTestFixture(t, "missing-replay-end")
+func TestACPResumeIsCancellable(t *testing.T) {
+	executor, execution := acpTestFixture(t, "resume-hang")
 	execution.RuntimeSessionID = "existing-conversation"
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	if _, err := executor.Execute(ctx, execution); err == nil {
-		t.Fatal("ignored incomplete replay")
+		t.Fatal("ignored cancelled resume")
 	}
 	for _, call := range calls(t, execution) {
 		if call["method"] == "session/prompt" {
-			t.Fatal("submitted prompt before replay completed")
+			t.Fatal("submitted prompt before resume completed")
+		}
+	}
+}
+
+func TestACPResumeNeverLoadsHistoricalConversation(t *testing.T) {
+	executor, execution := acpTestFixture(t, "late-history")
+	execution.RuntimeSessionID = "existing-conversation"
+	var recorded []string
+	execution.Emit = func(_ context.Context, name string, data any) {
+		raw, _ := json.Marshal(data)
+		recorded = append(recorded, name+string(raw))
+	}
+	result, err := executor.Execute(context.Background(), execution)
+	if err != nil || result.RuntimeSessionID != execution.RuntimeSessionID || result.Summary != "final answer" {
+		t.Fatalf("resume: %+v %v", result, err)
+	}
+	resume, prompts := 0, 0
+	for _, call := range calls(t, execution) {
+		switch call["method"] {
+		case "session/load":
+			t.Fatal("restored session through unsafe replay path")
+		case "session/resume":
+			resume++
+		case "session/prompt":
+			prompts++
+		}
+	}
+	if resume != 1 || prompts != 1 {
+		t.Fatalf("resume=%d prompts=%d", resume, prompts)
+	}
+	if strings.Contains(strings.Join(recorded, "\n"), "HISTORICAL") {
+		t.Fatal("prior conversation appeared in current events")
+	}
+}
+
+func TestACPResumeCapabilityRecoveryIsExplicit(t *testing.T) {
+	for _, scenario := range []string{"no-resume", "resume-not-implemented"} {
+		t.Run(scenario, func(t *testing.T) {
+			executor, execution := acpTestFixture(t, scenario)
+			execution.RuntimeSessionID = "existing-conversation"
+			execution.FallbackPrompt = "Recovered shared history and current request"
+			result, err := executor.Execute(context.Background(), execution)
+			if err != nil || result.RuntimeSessionID == execution.RuntimeSessionID {
+				t.Fatalf("safe recovery: %+v %v", result, err)
+			}
+			prompts := 0
+			for _, call := range calls(t, execution) {
+				if call["method"] == "session/load" {
+					t.Fatal("unsupported resume downgraded to historical replay")
+				}
+				if call["method"] == "session/prompt" {
+					prompts++
+					params := call["params"].(map[string]any)
+					first := params["prompt"].([]any)[0].(map[string]any)
+					if first["text"] != execution.FallbackPrompt {
+						t.Fatalf("recovery lost shared context: %+v", first)
+					}
+				}
+			}
+			if prompts != 1 {
+				t.Fatalf("prompt executed %d times", prompts)
+			}
+		})
+	}
+	executor, execution := acpTestFixture(t, "no-resume")
+	execution.RuntimeSessionID = "existing-conversation"
+	if _, err := executor.Execute(context.Background(), execution); err == nil {
+		t.Fatal("unsupported resume without recovery context silently continued")
+	}
+	for _, call := range calls(t, execution) {
+		if call["method"] == "session/prompt" || call["method"] == "session/load" {
+			t.Fatal("unsafe request after failed recovery")
 		}
 	}
 }

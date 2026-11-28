@@ -210,31 +210,28 @@ func (c *acpClient) waitForIdle(ctx context.Context, result, sessionParams map[s
 			}
 		}
 	}
-	// Stop callbacks and ACP text notifications use different transports and
-	// may arrive in either order. Reload only after authoritative completion and
-	// consume its replay fence to obtain the full saved reply. Never resubmit a
-	// user prompt or expose replayed tools/thinking as new current-turn activity.
-	c.setActive(c.sessionID, false)
-	c.replaySessionID, c.replayComplete = c.sessionID, false
-	c.snapshot = &strings.Builder{}
-	defer func() { c.snapshot = nil }()
+	// Stop callbacks and ACP text notifications use different transports. Keep
+	// collecting the live current-turn reply while synchronizing the session.
+	// Never reload history to synthesize a final answer: session_info_update is
+	// metadata, not a replay-completion barrier.
+	if !c.canResume {
+		return errors.New("relay antigravity: cannot synchronize background completion without session/resume")
+	}
 	params := make(map[string]any, len(sessionParams)+1)
 	for key, value := range sessionParams {
 		params[key] = value
 	}
 	params["sessionId"] = c.sessionID
-	loaded, err := c.call(ctx, "session/load", params)
+	resumed, err := c.call(ctx, "session/resume", params)
 	if err != nil {
-		return fmt.Errorf("relay antigravity: load completed background reply: %w", err)
+		return fmt.Errorf("relay antigravity: synchronize completed background reply: %w", err)
 	}
-	if id := stringField(loaded, "sessionId"); id != "" && id != c.sessionID {
-		return errors.New("relay antigravity: completed background snapshot belongs to another session")
+	if id := stringField(resumed, "sessionId"); id != "" && id != c.sessionID {
+		return errors.New("relay antigravity: completed background reply belongs to another session")
 	}
-	if err := c.waitForReplay(ctx); err != nil {
-		return err
+	if strings.TrimSpace(c.updates.message.String()) == "" {
+		return errors.New("relay antigravity: background execution completed without a current-turn reply")
 	}
-	c.updates.message.Reset()
-	c.updates.message.WriteString(c.snapshot.String())
 	c.updates.emit("runtime.antigravity.background.completed", map[string]string{"session_id": c.sessionID})
 	return nil
 }
