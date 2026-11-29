@@ -17,6 +17,7 @@ import (
 	"github.com/KDF5000/relay"
 	runtimeartifacts "github.com/KDF5000/relay/runtime/artifacts"
 	runtimeprocess "github.com/KDF5000/relay/runtime/process"
+	runtimesandbox "github.com/KDF5000/relay/runtime/sandbox"
 	"github.com/KDF5000/relay/runtime/toolbridge"
 )
 
@@ -40,6 +41,7 @@ type Config struct {
 	IgnoreUserConfig     bool
 	IgnoreRules          bool
 	ExtraArgs            []string
+	Sandbox              *runtimesandbox.Config
 }
 
 type Executor struct{ Config Config }
@@ -174,11 +176,13 @@ func ExecuteFork(ctx context.Context, config Config, execution relay.Execution, 
 		args = append(args, "-")
 	}
 
-	command := exec.CommandContext(ctx, binary, args...)
+	env := runtimeEnv(config, bridge.Dir, bridge.Token, fork.PassEnv)
+	command, err := runtimesandbox.BuildExecCommand(ctx, config.Sandbox, execution, workDir, env, binary, args...)
+	if err != nil {
+		return relay.Result{}, fmt.Errorf("relay %s: sandbox: %w", fork.Name, err)
+	}
 	runtimeprocess.Configure(command)
-	command.Dir = workDir
 	command.Stdin = strings.NewReader(execution.Instructions.Prompt)
-	command.Env = runtimeEnv(config, bridge.Dir, bridge.Token, fork.PassEnv)
 	stdout, err := command.StdoutPipe()
 	if err != nil {
 		return relay.Result{}, err

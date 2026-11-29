@@ -28,6 +28,7 @@ import (
 	runtimeopencode "github.com/KDF5000/relay/runtime/opencode"
 	runtimepi "github.com/KDF5000/relay/runtime/pi"
 	runtimeqoder "github.com/KDF5000/relay/runtime/qoder"
+	runtimesandbox "github.com/KDF5000/relay/runtime/sandbox"
 	runtimetrae "github.com/KDF5000/relay/runtime/trae"
 	"github.com/KDF5000/relay/transport/httpapi"
 	"github.com/KDF5000/relay/workspace"
@@ -68,6 +69,7 @@ type runtimeConfig struct {
 	ShellToolTimeout string                      `json:"shell_tool_timeout,omitempty"`
 	IgnoreUserConfig bool                        `json:"ignore_user_config,omitempty"`
 	IgnoreRules      bool                        `json:"ignore_rules,omitempty"`
+	Sandbox          *runtimesandbox.Config      `json:"sandbox,omitempty"`
 	DetectedModels   []controlplane.RuntimeModel `json:"-"`
 	DetectedAt       *time.Time                  `json:"-"`
 	LastModelProbe   time.Time                   `json:"-"`
@@ -208,7 +210,7 @@ func main() {
 			discoverRuntimeModels(item, variant.Provider)
 			executors[item.Provider] = runtimeqoder.Executor{Config: agentConfig(*item), Variant: variant}
 		} else {
-			executors[item.Provider] = runtimecommand.Executor{Command: item.Command, Args: item.Args, Env: item.Env, InheritEnv: item.InheritEnv}
+			executors[item.Provider] = runtimecommand.Executor{Command: item.Command, Args: item.Args, Env: item.Env, InheritEnv: item.InheritEnv, Sandbox: item.Sandbox}
 		}
 		cfg.Node.Runtimes = append(cfg.Node.Runtimes, probeRuntime(*item))
 	}
@@ -253,6 +255,12 @@ func main() {
 	log.Printf("Relay node %s registered", cfg.Node.ID)
 	if err := outbox.Recover(executionCtx, client, func(message string) { log.Print(message) }); err != nil {
 		log.Fatalf("outbox recovery failed; pending events retained: %v", err)
+	}
+	for index := range cfg.Runtimes {
+		if sb := cfg.Runtimes[index].Sandbox; sb.Enabled() {
+			go runtimesandbox.RunGC(executionCtx, sb, 30*time.Minute)
+			break
+		}
 	}
 	// Model probes can wait on provider APIs. Publish immutable snapshots in a
 	// separate loop so discovery never delays registration heartbeats.
@@ -551,11 +559,11 @@ func qoderVariant(item runtimeConfig) (runtimeqoder.Variant, bool) {
 }
 
 func compatibleConfig(item runtimeConfig) runtimecodex.Config {
-	return runtimecodex.Config{Binary: item.Command, Protocol: item.Protocol, ToolDir: item.ToolDir, PassEnv: item.PassEnv, Env: item.Env, Model: item.Model, Profile: item.Profile, ReasoningEffort: item.ReasoningEffort, ServiceTier: item.ServiceTier, WorkRoot: item.WorkRoot, Ephemeral: item.Ephemeral, AllowedTools: item.AllowedTools, DisallowedTools: item.DisallowedTools, ShellToolTimeout: item.ShellToolTimeout, IgnoreUserConfig: item.IgnoreUserConfig, IgnoreRules: item.IgnoreRules, ExtraArgs: item.Args}
+	return runtimecodex.Config{Binary: item.Command, Protocol: item.Protocol, ToolDir: item.ToolDir, PassEnv: item.PassEnv, Env: item.Env, Model: item.Model, Profile: item.Profile, ReasoningEffort: item.ReasoningEffort, ServiceTier: item.ServiceTier, WorkRoot: item.WorkRoot, Ephemeral: item.Ephemeral, AllowedTools: item.AllowedTools, DisallowedTools: item.DisallowedTools, ShellToolTimeout: item.ShellToolTimeout, IgnoreUserConfig: item.IgnoreUserConfig, IgnoreRules: item.IgnoreRules, ExtraArgs: item.Args, Sandbox: item.Sandbox}
 }
 
 func agentConfig(item runtimeConfig) runtimeagentcli.Config {
-	return runtimeagentcli.Config{Binary: item.Command, ToolDir: item.ToolDir, PassEnv: item.PassEnv, Env: item.Env, Model: item.Model, WorkRoot: item.WorkRoot, Ephemeral: item.Ephemeral, AllowedTools: item.AllowedTools, DisallowedTools: item.DisallowedTools, ExtraArgs: item.Args}
+	return runtimeagentcli.Config{Binary: item.Command, ToolDir: item.ToolDir, PassEnv: item.PassEnv, Env: item.Env, Model: item.Model, WorkRoot: item.WorkRoot, Ephemeral: item.Ephemeral, AllowedTools: item.AllowedTools, DisallowedTools: item.DisallowedTools, ExtraArgs: item.Args, Sandbox: item.Sandbox}
 }
 
 func isAntigravity(item runtimeConfig) bool {

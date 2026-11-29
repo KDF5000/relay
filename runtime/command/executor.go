@@ -7,10 +7,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 
 	"github.com/KDF5000/relay"
 	runtimeprocess "github.com/KDF5000/relay/runtime/process"
+	runtimesandbox "github.com/KDF5000/relay/runtime/sandbox"
 	"github.com/KDF5000/relay/runtime/toolbridge"
 )
 
@@ -19,6 +19,7 @@ type Executor struct {
 	Args       []string
 	Env        map[string]string
 	InheritEnv bool
+	Sandbox    *runtimesandbox.Config
 }
 
 type input struct {
@@ -44,17 +45,20 @@ func (e Executor) Execute(ctx context.Context, execution relay.Execution) (relay
 	if err != nil {
 		return relay.Result{}, err
 	}
-	cmd := exec.CommandContext(ctx, e.Command, e.Args...)
-	runtimeprocess.Configure(cmd)
-	cmd.Dir = execution.WorkDir
-	cmd.Stdin = bytes.NewReader(payload)
+	var env []string
 	if e.InheritEnv {
-		cmd.Env = os.Environ()
+		env = os.Environ()
 	}
 	for key, value := range e.Env {
-		cmd.Env = append(cmd.Env, key+"="+value)
+		env = append(env, key+"="+value)
 	}
-	cmd.Env = append(cmd.Env, "RELAY_TOOL_URL="+bridge.URL(), "RELAY_TOOL_TOKEN="+bridge.Token)
+	env = append(env, "RELAY_TOOL_URL="+bridge.URL(), "RELAY_TOOL_TOKEN="+bridge.Token)
+	cmd, err := runtimesandbox.BuildExecCommand(ctx, e.Sandbox, execution, execution.WorkDir, env, e.Command, e.Args...)
+	if err != nil {
+		return relay.Result{}, fmt.Errorf("relay: sandbox: %w", err)
+	}
+	runtimeprocess.Configure(cmd)
+	cmd.Stdin = bytes.NewReader(payload)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

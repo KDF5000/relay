@@ -10,6 +10,7 @@ import (
 
 	"github.com/KDF5000/relay"
 	runtimeartifacts "github.com/KDF5000/relay/runtime/artifacts"
+	runtimesandbox "github.com/KDF5000/relay/runtime/sandbox"
 	"github.com/KDF5000/relay/runtime/toolbridge"
 )
 
@@ -25,6 +26,7 @@ type Config struct {
 	AllowedTools    []string
 	DisallowedTools []string
 	ExtraArgs       []string
+	Sandbox         *runtimesandbox.Config
 }
 
 type Run struct {

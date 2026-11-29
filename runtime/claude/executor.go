@@ -13,6 +13,7 @@ import (
 	"github.com/KDF5000/relay/runtime/agentcli"
 	runtimecodex "github.com/KDF5000/relay/runtime/codex"
 	runtimeprocess "github.com/KDF5000/relay/runtime/process"
+	runtimesandbox "github.com/KDF5000/relay/runtime/sandbox"
 )
 
 type Config = agentcli.Config
@@ -53,11 +54,13 @@ func (e Executor) Execute(ctx context.Context, execution relay.Execution) (relay
 	if len(run.ImagePaths) > 0 {
 		prompt += "\nInput images:\n@" + strings.Join(run.ImagePaths, "\n@") + "\n"
 	}
-	command := exec.CommandContext(ctx, binary, args...)
+	env := agentcli.Environment(config, run, "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN")
+	command, err := runtimesandbox.BuildExecCommand(ctx, config.Sandbox, execution, run.WorkDir, env, binary, args...)
+	if err != nil {
+		return relay.Result{}, fmt.Errorf("relay claude: sandbox: %w", err)
+	}
 	runtimeprocess.Configure(command)
-	command.Dir = run.WorkDir
 	command.Stdin = strings.NewReader(prompt)
-	command.Env = agentcli.Environment(config, run, "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN")
 	stdout, err := command.StdoutPipe()
 	if err != nil {
 		return relay.Result{}, err
