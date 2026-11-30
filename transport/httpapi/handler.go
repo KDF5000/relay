@@ -449,6 +449,9 @@ func (h *Handler) acknowledgeCancellation(w http.ResponseWriter, r *http.Request
 
 func decode(w http.ResponseWriter, r *http.Request, target any) bool {
 	limit := int64(8 << 20)
+	if _, ok := target.(*InspectionResult); ok {
+		limit = 64 << 20
+	}
 	if r.Method == http.MethodPost && r.URL.Path == "/v1/runs" {
 		limit = 256 << 20
 	}

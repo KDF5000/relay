@@ -109,7 +109,12 @@ func (h *Handler) inspectNodeWorkspace(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) dispatchInspection(w http.ResponseWriter, r *http.Request, nodeID string, request Inspection) {
-	if request.Operation != "list" && request.Operation != "read" && request.Operation != "diff" && request.Operation != "git-status" {
+	linkedFile := request.Operation == "preview-file" || request.Operation == "download-file"
+	if linkedFile && (request.RunID == "" || request.Workspace.Kind != "") {
+		writeJSON(w, 400, map[string]string{"error": "linked file access requires an executed run"})
+		return
+	}
+	if !linkedFile && request.Operation != "list" && request.Operation != "read" && request.Operation != "diff" && request.Operation != "git-status" {
 		writeJSON(w, 400, map[string]string{"error": "invalid inspection operation"})
 		return
 	}

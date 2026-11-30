@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -45,7 +46,15 @@ func (w *Worker) serveInspections(ctx context.Context) {
 		inspectCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		root, cleanup, prepareErr := w.inspectionRoot(inspectCtx, request)
 		if prepareErr == nil {
-			result, err = inspectDirectory(inspectCtx, root, request.Operation, request.Path)
+			if request.Operation == "preview-file" || request.Operation == "download-file" {
+				if request.RunID == "" || request.Workspace.Kind != "" {
+					err = errors.New("linked file access requires an executed run")
+				} else {
+					result, err = inspectRunFile(root, request.Operation, request.Path)
+				}
+			} else {
+				result, err = inspectDirectory(inspectCtx, root, request.Operation, request.Path)
+			}
 		} else {
 			err = prepareErr
 		}
@@ -60,6 +69,64 @@ func (w *Worker) serveInspections(ctx context.Context) {
 		}
 		_ = client.FinishInspection(ctx, w.Registration.ID, request.ID, result)
 	}
+}
+
+// Linked file reads are an explicit Host-authorized operation. Unlike workspace
+// browsing, the Host validates the path against the run's Agent replies before
+// requesting files generated in provider directories outside the worktree.
+func inspectRunFile(root, operation, path string) (httpapi.InspectionResult, error) {
+	result := httpapi.InspectionResult{Root: root, Path: path}
+	if path == "" || strings.ContainsRune(path, 0) {
+		return result, errors.New("a file path is required")
+	}
+	baseDir, target := root, path
+	if !filepath.IsAbs(path) {
+		if !filepath.IsLocal(path) {
+			return result, errors.New("relative path must stay inside the workspace")
+		}
+		path = filepath.Join(root, path)
+	} else {
+		baseDir, target = filepath.Dir(filepath.Clean(path)), filepath.Base(filepath.Clean(path))
+	}
+	path = filepath.Clean(path)
+	dir, err := os.OpenRoot(baseDir)
+	if err != nil {
+		return result, err
+	}
+	defer dir.Close()
+	// Non-blocking open prevents a named pipe from blocking the inspection loop.
+	// os.Root rejects a final symlink escaping the explicitly selected directory.
+	file, err := dir.OpenFile(target, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return result, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return result, err
+	}
+	if !info.Mode().IsRegular() {
+		return result, errors.New("not a regular file")
+	}
+	limit := int64(8 << 20)
+	if operation == "download-file" {
+		limit = 32 << 20
+	}
+	if info.Size() > limit {
+		return result, fmt.Errorf("file exceeds %d MiB %s limit", limit>>20, operation)
+	}
+	data, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if err != nil {
+		return result, err
+	}
+	if int64(len(data)) > limit {
+		return result, fmt.Errorf("file exceeds %d MiB %s limit", limit>>20, operation)
+	}
+	result.Path = path
+	result.Encoding = "base64"
+	result.ContentType = http.DetectContentType(data)
+	result.Content = base64.StdEncoding.EncodeToString(data)
+	return result, nil
 }
 
 func (w *Worker) inspectionRoot(ctx context.Context, request httpapi.Inspection) (string, func(context.Context) error, error) {
