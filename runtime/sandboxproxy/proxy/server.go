@@ -144,6 +144,24 @@ func (s *Server) handleExec(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if len(tcfg.SharedFiles) > 0 {
+		for srcTmpl, dstTmpl := range tcfg.SharedFiles {
+			src := expandUserPath(srcTmpl, principal)
+			dst := expandUserPath(dstTmpl, principal)
+			if src == "" || dst == "" {
+				continue
+			}
+			if _, err := os.Stat(src); err != nil {
+				continue
+			}
+			if _, err := os.Lstat(dst); os.IsNotExist(err) {
+				if mkErr := os.MkdirAll(filepath.Dir(dst), 0o700); mkErr == nil {
+					_ = os.Symlink(src, dst)
+				}
+			}
+		}
+	}
+
 	if tcfg.Auth != nil {
 		if err := s.ensureToolAuth(r.Context(), r.Header.Get("X-Relay-Run-Token"), principal, req.Tool, tcfg); err != nil {
 			writeJSON(w, http.StatusForbidden, ExecResponse{

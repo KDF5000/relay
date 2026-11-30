@@ -39,6 +39,7 @@ type ToolConfig struct {
 	RequireApproval []string          `json:"require_approval,omitempty"`
 	TimeoutSec      int               `json:"timeout_sec,omitempty"`
 	Auth            *ToolAuthConfig   `json:"auth,omitempty"`
+	SharedFiles     map[string]string `json:"shared_files,omitempty"` // host src -> per-user dst symlinks (e.g. shared plugin-lock.json)
 }
 
 type RepoConfig struct {
