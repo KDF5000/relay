@@ -186,6 +186,9 @@ func EnsureContainer(ctx context.Context, cfg *Config, key, workDir string) (str
 		"--name", name,
 		"--init",
 		"--user", cfg.userSpec(),
+		// Older Docker daemons (18.09/19.03) return EPERM instead of ENOSYS for
+		// clone3 on Linux 5.3+ kernels, breaking thread creation in modern glibc/Rust CLIs.
+		"--security-opt", "seccomp=unconfined",
 		"--label", LabelManaged + "=true",
 		"--label", LabelKey + "=" + key,
 		"--label", LabelWorkDir + "=" + absWorkDir,
