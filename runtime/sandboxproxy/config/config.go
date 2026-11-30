@@ -1,0 +1,89 @@
+package config
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+)
+
+type Config struct {
+	SocketPath   string                `json:"socket_path"`
+	DataDir      string                `json:"data_dir"`
+	BytedCLIBin  string                `json:"bytedcli_bin"`
+	GitBin       string                `json:"git_bin"`
+	PermCacheSec int                   `json:"perm_cache_sec"`
+	HMACSecret   string                `json:"hmac_secret,omitempty"`
+	Tools        map[string]ToolConfig `json:"tools"`
+	Repos        []RepoConfig          `json:"repos"`
+	RunTokens    map[string]Principal  `json:"run_tokens,omitempty"`
+}
+
+type ToolConfig struct {
+	Bin             string            `json:"bin"`
+	Env             map[string]string `json:"env,omitempty"`
+	UnsetEnv        []string          `json:"unset_env,omitempty"`
+	RequireApproval []string          `json:"require_approval,omitempty"`
+	TimeoutSec      int               `json:"timeout_sec,omitempty"`
+}
+
+type RepoConfig struct {
+	Repo      string   `json:"repo"`       // e.g. "storage/bytestore"
+	Branches  []string `json:"branches"`   // e.g. ["dev-v2.3.1", "release-v1.5.3-p9"]
+	PoolSize  int      `json:"pool_size"`  // slots per branch, default 2
+	RemoteURL string   `json:"remote_url"` // optional override, default https://code.byted.org/<repo>.git
+}
+
+type Principal struct {
+	OpenID          string `json:"open_id"`
+	Username        string `json:"username"`
+	BytedCLIProfile string `json:"bytedcli_profile,omitempty"`
+	LarkHome        string `json:"lark_home,omitempty"`
+	KRB5CCName      string `json:"krb5ccname,omitempty"`
+	AllowedTaskDir  string `json:"allowed_task_dir,omitempty"`
+}
+
+func Load(path string) (*Config, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read config %s: %w", path, err)
+	}
+	var cfg Config
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return nil, fmt.Errorf("parse config %s: %w", path, err)
+	}
+	cfg.ApplyDefaults()
+	return &cfg, nil
+}
+
+// ApplyDefaults fills empty paths, binaries, and environment fallbacks in-place
+// so Config can be embedded directly inside relay-node's node.json.
+func (cfg *Config) ApplyDefaults() {
+	if cfg.DataDir == "" {
+		home, _ := os.UserHomeDir()
+		cfg.DataDir = filepath.Join(home, ".local", "share", "relay", "sandbox-proxy")
+	}
+	if cfg.SocketPath == "" {
+		cfg.SocketPath = filepath.Join(cfg.DataDir, "proxy.sock")
+	}
+	if cfg.GitBin == "" {
+		cfg.GitBin = "/usr/bin/git"
+	}
+	if cfg.PermCacheSec <= 0 {
+		cfg.PermCacheSec = 300
+	}
+	if cfg.HMACSecret == "" {
+		cfg.HMACSecret = os.Getenv("RELAY_PROXY_HMAC_SECRET")
+	}
+	if cfg.HMACSecret == "" {
+		cfg.HMACSecret = os.Getenv("STEER_PROXY_HMAC_SECRET")
+	}
+	for i := range cfg.Repos {
+		if cfg.Repos[i].PoolSize <= 0 {
+			cfg.Repos[i].PoolSize = 2
+		}
+		if cfg.Repos[i].RemoteURL == "" {
+			cfg.Repos[i].RemoteURL = fmt.Sprintf("https://code.byted.org/%s.git", cfg.Repos[i].Repo)
+		}
+	}
+}

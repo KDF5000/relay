@@ -30,6 +30,9 @@ import (
 	runtimepi "github.com/KDF5000/relay/runtime/pi"
 	runtimeqoder "github.com/KDF5000/relay/runtime/qoder"
 	runtimesandbox "github.com/KDF5000/relay/runtime/sandbox"
+	sandboxproxycfg "github.com/KDF5000/relay/runtime/sandboxproxy/config"
+	sandboxproxy "github.com/KDF5000/relay/runtime/sandboxproxy/proxy"
+	sandboxrepopool "github.com/KDF5000/relay/runtime/sandboxproxy/repopool"
 	runtimetrae "github.com/KDF5000/relay/runtime/trae"
 	"github.com/KDF5000/relay/transport/httpapi"
 	"github.com/KDF5000/relay/workspace"
@@ -45,6 +48,7 @@ type config struct {
 	SkillCacheRoot string                        `json:"skill_cache_root,omitempty"`
 	OutboxRoot     string                        `json:"outbox_root,omitempty"`
 	OutboxMaxBytes int64                         `json:"outbox_max_bytes,omitempty"`
+	Proxy          *sandboxproxycfg.Config       `json:"proxy,omitempty"`
 }
 type runtimeConfig struct {
 	ID               string                      `json:"id,omitempty"`
@@ -126,6 +130,30 @@ func main() {
 			log.Fatal(err)
 		}
 	}
+	hasSandbox := false
+	firstProxySock := ""
+	for index := range cfg.Runtimes {
+		if sb := cfg.Runtimes[index].Sandbox; sb.Enabled() {
+			hasSandbox = true
+			if firstProxySock == "" && strings.TrimSpace(sb.ProxySock) != "" {
+				firstProxySock = strings.TrimSpace(sb.ProxySock)
+			}
+		}
+	}
+	if cfg.Proxy != nil || hasSandbox {
+		if cfg.Proxy == nil {
+			cfg.Proxy = &sandboxproxycfg.Config{SocketPath: firstProxySock}
+		} else if cfg.Proxy.SocketPath == "" && firstProxySock != "" {
+			cfg.Proxy.SocketPath = firstProxySock
+		}
+		cfg.Proxy.ApplyDefaults()
+		for index := range cfg.Runtimes {
+			if sb := cfg.Runtimes[index].Sandbox; sb.Enabled() && strings.TrimSpace(sb.ProxySock) == "" {
+				sb.ProxySock = cfg.Proxy.SocketPath
+			}
+		}
+	}
+
 	executors := node.ExecutorMap{}
 	cfg.Node.Runtimes = nil
 	for index := range cfg.Runtimes {
@@ -234,17 +262,37 @@ func main() {
 		log.Fatal(err)
 	}
 	defer outbox.Close()
+	executionCtx, cancelExecutions := context.WithCancel(context.Background())
+	defer cancelExecutions()
+
+	if cfg.Proxy != nil {
+		proxyPool := sandboxrepopool.NewManager(cfg.Proxy)
+		proxySrv := sandboxproxy.NewServer(cfg.Proxy, proxyPool)
+		sockPath := cfg.Proxy.SocketPath
+		go func() {
+			log.Printf("Embedded sandbox proxy listening on unix://%s", sockPath)
+			if err := proxySrv.ServeUnix(executionCtx, sockPath); err != nil && executionCtx.Err() == nil {
+				log.Printf("embedded sandbox proxy exited: %v", err)
+			}
+		}()
+		deadline := time.Now().Add(500 * time.Millisecond)
+		for time.Now().Before(deadline) {
+			if _, statErr := os.Stat(sockPath); statErr == nil {
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+	}
+
 	baseLabels := make(map[string]string, len(cfg.Node.Labels))
 	for k, v := range cfg.Node.Labels {
 		baseLabels[k] = v
 	}
-	cfg.Node.Labels = mergeSandboxLabels(context.Background(), baseLabels, cfg.Runtimes)
+	cfg.Node.Labels = mergeSandboxLabels(executionCtx, baseLabels, cfg.Runtimes)
 
 	worker := &node.Worker{SkillCacheRoot: cfg.SkillCacheRoot, Registration: cfg.Node, ControlPlane: client, Bindings: registry, Executors: executors, Workspaces: &workspace.Manager{Root: cfg.WorkspaceRoot}}
 	worker.SetCapacity(cfg.Node.Capacity)
 	worker.Outbox = outbox
-	executionCtx, cancelExecutions := context.WithCancel(context.Background())
-	defer cancelExecutions()
 	claimCtx, stopClaims := context.WithCancel(context.Background())
 	registered, err := worker.Register(executionCtx)
 	if err != nil {

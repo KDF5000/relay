@@ -51,8 +51,9 @@ jobs:
           ldflags="-s -w -X github.com/KDF5000/relay.Version=${GITHUB_REF_NAME}"
           go build -trimpath -ldflags="$ldflags" -o package/relay-node ./cmd/relay-node
           go build -trimpath -ldflags="-s -w" -o package/relay-tool ./cmd/relay-tool
+          go build -trimpath -ldflags="-s -w" -o package/relay-shim ./cmd/relay-shim
           go build -trimpath -ldflags="$ldflags" -o package/relayctl ./cmd/relayctl
-          tar -C package -czf "dist/relay_${GOOS}_${GOARCH}.tar.gz" relay-node relay-tool relayctl
+          tar -C package -czf "dist/relay_${GOOS}_${GOARCH}.tar.gz" relay-node relay-tool relay-shim relayctl
       - uses: actions/upload-artifact@v4
         with:
           name: relay-${{ matrix.os }}-${{ matrix.arch }}
