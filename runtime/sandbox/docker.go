@@ -451,7 +451,7 @@ func BuildExecCommand(ctx context.Context, cfg *Config, execution relay.Executio
 		return nil, err
 	}
 
-	execArgs := []string{"exec", "-i", "-w", absWorkDir}
+	execArgs := []string{"exec", "-i", "-w", absWorkDir, "-e", "HOME=/tmp"}
 	for _, kv := range FilterContainerEnv(env) {
 		execArgs = append(execArgs, "-e", kv)
 	}

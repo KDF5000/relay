@@ -8,13 +8,13 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 
 	"github.com/KDF5000/relay"
 	runtimeartifacts "github.com/KDF5000/relay/runtime/artifacts"
 	runtimeprocess "github.com/KDF5000/relay/runtime/process"
+	runtimesandbox "github.com/KDF5000/relay/runtime/sandbox"
 	"github.com/KDF5000/relay/runtime/toolbridge"
 )
 
@@ -74,10 +74,12 @@ func executeAppServer(ctx context.Context, config Config, execution relay.Execut
 
 	processCtx, stopProcess := context.WithCancel(ctx)
 	defer stopProcess()
-	command := exec.CommandContext(processCtx, binary, "app-server")
+	env := runtimeEnv(config, bridge.Dir, bridge.Token, fork.PassEnv)
+	command, err := runtimesandbox.BuildExecCommand(processCtx, config.Sandbox, execution, workDir, env, binary, "app-server")
+	if err != nil {
+		return relay.Result{}, fmt.Errorf("relay %s: sandbox: %w", fork.Name, err)
+	}
 	runtimeprocess.Configure(command)
-	command.Dir = workDir
-	command.Env = runtimeEnv(config, bridge.Dir, bridge.Token, fork.PassEnv)
 	stdin, err := command.StdinPipe()
 	if err != nil {
 		return relay.Result{}, err
