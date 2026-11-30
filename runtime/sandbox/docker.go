@@ -544,6 +544,58 @@ func RunGC(ctx context.Context, cfg *Config, interval time.Duration) {
 	}
 }
 
+// ProbeStatus describes whether this node is ready to execute pool-mode
+// sandboxed tasks (Docker daemon + task image + steer-proxy socket).
+type ProbeStatus struct {
+	SandboxMode string
+	DockerReady bool
+	ProxyReady  bool
+	PoolReady   bool
+	Reason      string
+}
+
+// Probe checks whether the configured Docker sandbox and steer-proxy socket
+// are currently healthy. It uses short timeouts so heartbeats never stall.
+func Probe(ctx context.Context, cfg *Config) ProbeStatus {
+	if !cfg.Enabled() {
+		return ProbeStatus{
+			SandboxMode: "none",
+			Reason:      "sandbox not configured",
+		}
+	}
+	st := ProbeStatus{SandboxMode: strings.ToLower(strings.TrimSpace(cfg.Mode))}
+
+	dockerCtx, cancelDocker := context.WithTimeout(ctx, 2*time.Second)
+	defer cancelDocker()
+	if err := exec.CommandContext(dockerCtx, cfg.dockerBin(), "info", "--format", "{{.ServerVersion}}").Run(); err != nil {
+		st.Reason = "docker daemon unavailable"
+	} else if err := exec.CommandContext(dockerCtx, cfg.dockerBin(), "image", "inspect", cfg.Image).Run(); err != nil {
+		st.Reason = fmt.Sprintf("image %s missing", cfg.Image)
+	} else {
+		st.DockerReady = true
+	}
+
+	sock := strings.TrimSpace(cfg.ProxySock)
+	if sock == "" {
+		if st.Reason == "" {
+			st.Reason = "proxy_sock not configured"
+		}
+	} else {
+		conn, err := net.DialTimeout("unix", sock, 500*time.Millisecond)
+		if err != nil {
+			if st.Reason == "" {
+				st.Reason = "steer-proxy unreachable"
+			}
+		} else {
+			_ = conn.Close()
+			st.ProxyReady = true
+		}
+	}
+
+	st.PoolReady = st.DockerReady && st.ProxyReady
+	return st
+}
+
 // ParseTimeoutSeconds helper kept exported for tests.
 func ParseTimeoutSeconds(v string, fallback int) int {
 	if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n > 0 {

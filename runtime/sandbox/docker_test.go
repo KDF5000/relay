@@ -185,3 +185,20 @@ func TestEnsurePreloadReposAndAgentsMD(t *testing.T) {
 		t.Fatalf("expected single managed block in AGENTS.md, got:\n%s", string(agentsMD2))
 	}
 }
+
+func TestProbeStatus(t *testing.T) {
+	st := Probe(context.Background(), nil)
+	if st.PoolReady || st.SandboxMode != "none" {
+		t.Fatalf("expected unconfigured probe status, got %+v", st)
+	}
+
+	st2 := Probe(context.Background(), &Config{
+		Mode:      "docker",
+		Image:     "steer-task:nonexistent-test",
+		DockerBin: "nonexistent-docker-bin-for-test",
+		ProxySock: filepath.Join(t.TempDir(), "missing.sock"),
+	})
+	if st2.PoolReady || st2.DockerReady || st2.ProxyReady || st2.Reason == "" {
+		t.Fatalf("expected failed docker/proxy probe, got %+v", st2)
+	}
+}

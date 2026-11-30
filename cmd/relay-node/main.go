@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -233,6 +234,12 @@ func main() {
 		log.Fatal(err)
 	}
 	defer outbox.Close()
+	baseLabels := make(map[string]string, len(cfg.Node.Labels))
+	for k, v := range cfg.Node.Labels {
+		baseLabels[k] = v
+	}
+	cfg.Node.Labels = mergeSandboxLabels(context.Background(), baseLabels, cfg.Runtimes)
+
 	worker := &node.Worker{SkillCacheRoot: cfg.SkillCacheRoot, Registration: cfg.Node, ControlPlane: client, Bindings: registry, Executors: executors, Workspaces: &workspace.Manager{Root: cfg.WorkspaceRoot}}
 	worker.SetCapacity(cfg.Node.Capacity)
 	worker.Outbox = outbox
@@ -288,14 +295,21 @@ func main() {
 	go func() {
 		ticker := time.NewTicker(*heartbeat)
 		defer ticker.Stop()
+		lastSandboxProbe := time.Now()
 		for {
 			select {
 			case <-executionCtx.Done():
 				return
 			case <-ticker.C:
 				cfg.Node.Runtimes = nil
-				for _, item := range *modelConfigs.Load() {
+				runtimesSnapshot := *modelConfigs.Load()
+				for _, item := range runtimesSnapshot {
 					cfg.Node.Runtimes = append(cfg.Node.Runtimes, probeRuntime(item))
+				}
+				if time.Since(lastSandboxProbe) >= 15*time.Second {
+					cfg.Node.Labels = mergeSandboxLabels(executionCtx, baseLabels, runtimesSnapshot)
+					worker.Registration.Labels = cfg.Node.Labels
+					lastSandboxProbe = time.Now()
 				}
 				worker.Registration.Runtimes = cfg.Node.Runtimes
 				worker.Registration.Capacity = worker.Capacity()
@@ -572,4 +586,49 @@ func isAntigravity(item runtimeConfig) bool {
 
 func antigravityConfig(item runtimeConfig) runtimeantigravity.Config {
 	return runtimeantigravity.Config{Config: agentConfig(item), ReasoningEffort: item.ReasoningEffort, Protocol: item.Protocol}
+}
+
+func mergeSandboxLabels(ctx context.Context, base map[string]string, runtimes []runtimeConfig) map[string]string {
+	out := make(map[string]string, len(base)+6)
+	for k, v := range base {
+		out[k] = v
+	}
+	var primary *runtimesandbox.Config
+	var providers []string
+	for _, rt := range runtimes {
+		if rt.Sandbox.Enabled() {
+			if primary == nil {
+				primary = rt.Sandbox
+			}
+			providers = append(providers, rt.Provider)
+		}
+	}
+	st := runtimesandbox.Probe(ctx, primary)
+	out["sandbox_mode"] = st.SandboxMode
+	if st.PoolReady {
+		out["pool_ready"] = "true"
+	} else {
+		out["pool_ready"] = "false"
+	}
+	if st.DockerReady {
+		out["sandbox_docker_ready"] = "true"
+	} else {
+		out["sandbox_docker_ready"] = "false"
+	}
+	if st.ProxyReady {
+		out["sandbox_proxy_ready"] = "true"
+	} else {
+		out["sandbox_proxy_ready"] = "false"
+	}
+	if st.Reason != "" {
+		out["sandbox_reason"] = st.Reason
+	} else {
+		delete(out, "sandbox_reason")
+	}
+	if len(providers) > 0 {
+		out["sandbox_providers"] = strings.Join(providers, ",")
+	} else {
+		delete(out, "sandbox_providers")
+	}
+	return out
 }
