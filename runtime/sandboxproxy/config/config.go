@@ -78,7 +78,7 @@ func (cfg *Config) ApplyDefaults() {
 		cfg.DataDir = filepath.Join(home, ".local", "share", "relay", "sandbox-proxy")
 	}
 	if cfg.SocketPath == "" {
-		cfg.SocketPath = filepath.Join(cfg.DataDir, "proxy.sock")
+		cfg.SocketPath = filepath.Join(cfg.DataDir, "run", "proxy.sock")
 	}
 	if cfg.GitBin == "" {
 		cfg.GitBin = "/usr/bin/git"

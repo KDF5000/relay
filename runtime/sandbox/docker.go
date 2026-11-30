@@ -231,7 +231,9 @@ func EnsureContainer(ctx context.Context, cfg *Config, key, workDir string) (str
 		if resolved, err := filepath.EvalSymlinks(sock); err == nil {
 			sock = resolved
 		}
-		args = append(args, "-v", sock+":"+cfg.containerSock())
+		// Mount the dedicated socket directory (not the socket file itself) so
+		// recreating proxy.sock on relay-node restart keeps existing containers connected.
+		args = append(args, "-v", filepath.Dir(sock)+":"+filepath.Dir(cfg.containerSock()))
 	}
 	for _, m := range cfg.ExtraMounts {
 		if strings.TrimSpace(m) != "" {
