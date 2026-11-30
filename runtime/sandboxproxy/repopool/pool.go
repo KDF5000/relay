@@ -49,14 +49,18 @@ type Manager struct {
 	permMu    sync.Mutex
 	permCache map[string]permEntry
 
+	fetchMu     sync.Mutex
+	lastFetched map[string]time.Time
+
 	poolMu sync.Mutex
 }
 
 func NewManager(cfg *config.Config) *Manager {
 	return &Manager{
-		cfg:       cfg,
-		locks:     make(map[string]*sync.Mutex),
-		permCache: make(map[string]permEntry),
+		cfg:         cfg,
+		locks:       make(map[string]*sync.Mutex),
+		permCache:   make(map[string]permEntry),
+		lastFetched: make(map[string]time.Time),
 	}
 }
 
@@ -261,10 +265,17 @@ func (m *Manager) getCodebaseJWT(ctx context.Context, p config.Principal) (strin
 }
 
 // EnsureMirror creates or incrementally fetches the host bare mirror using the
-// initiator's Codebase JWT when bytedcli is available, falling back to host SSH
-// (git@code.byted.org:<repo>.git) when bytedcli JWT auth is unavailable.
+// initiator's Codebase JWT when bytedcli is available, falling back to host SSH.
 func (m *Manager) EnsureMirror(ctx context.Context, p config.Principal, repo string) (string, error) {
+	return m.EnsureBranchMirror(ctx, p, repo, "")
+}
+
+// EnsureBranchMirror creates or incrementally fetches a single branch into the
+// host bare repo cache using shallow single-branch fetch (--depth=50 --no-tags)
+// so huge monorepos clone quickly while keeping all blobs local for containers.
+func (m *Manager) EnsureBranchMirror(ctx context.Context, p config.Principal, repo, branch string) (string, error) {
 	repo = normalizeRepoSlug(repo)
+	branch = strings.TrimSpace(branch)
 	mu := m.repoLock(repo)
 	mu.Lock()
 	defer mu.Unlock()
@@ -273,6 +284,30 @@ func (m *Manager) EnsureMirror(ctx context.Context, p config.Principal, repo str
 	mirrorPath := m.MirrorPath(repo)
 	if err := os.MkdirAll(filepath.Dir(mirrorPath), 0o755); err != nil {
 		return "", err
+	}
+
+	mirrorExists := false
+	if _, err := os.Stat(filepath.Join(mirrorPath, "HEAD")); err == nil {
+		mirrorExists = true
+	}
+
+	// Fast path: if the bare cache already has this branch and was fetched recently, skip remote network I/O.
+	fetchKey := repo + "|" + branch
+	if mirrorExists {
+		branchPresent := branch == ""
+		if !branchPresent {
+			if err := exec.CommandContext(ctx, m.cfg.GitBin, "-C", mirrorPath, "show-ref", "--verify", "--quiet", "refs/heads/"+branch).Run(); err == nil {
+				branchPresent = true
+			}
+		}
+		if branchPresent {
+			m.fetchMu.Lock()
+			last := m.lastFetched[fetchKey]
+			m.fetchMu.Unlock()
+			if time.Since(last) < 2*time.Minute {
+				return mirrorPath, nil
+			}
+		}
 	}
 
 	jwt, jwtErr := m.getCodebaseJWT(ctx, p)
@@ -290,12 +325,16 @@ func (m *Manager) EnsureMirror(ctx context.Context, p config.Principal, repo str
 		gitPrefixArgs = []string{"-c", "http.extraHeader=Authorization: Bearer " + jwt}
 	}
 
-	if _, err := os.Stat(filepath.Join(mirrorPath, "HEAD")); err == nil {
-		if useSSH {
-			setURL := exec.CommandContext(ctx, m.cfg.GitBin, "-C", mirrorPath, "remote", "set-url", "origin", remoteURL)
-			_ = setURL.Run()
+	if mirrorExists {
+		setURL := exec.CommandContext(ctx, m.cfg.GitBin, "-C", mirrorPath, "remote", "set-url", "origin", remoteURL)
+		_ = setURL.Run()
+		var args []string
+		if branch != "" {
+			refspec := fmt.Sprintf("+refs/heads/%s:refs/heads/%s", branch, branch)
+			args = append(append([]string{}, gitPrefixArgs...), "-C", mirrorPath, "fetch", "--no-tags", "--depth=50", "origin", refspec)
+		} else {
+			args = append(append([]string{}, gitPrefixArgs...), "-C", mirrorPath, "fetch", "--prune", "--no-tags", "origin")
 		}
-		args := append(append([]string{}, gitPrefixArgs...), "-C", mirrorPath, "fetch", "--prune", "origin")
 		cmd := exec.CommandContext(ctx, m.cfg.GitBin, args...)
 		if len(extraEnv) > 0 {
 			cmd.Env = append(os.Environ(), extraEnv...)
@@ -305,12 +344,20 @@ func (m *Manager) EnsureMirror(ctx context.Context, p config.Principal, repo str
 		if err := cmd.Run(); err != nil {
 			return "", fmt.Errorf("git fetch mirror %s: %w (%s)", repo, err, strings.TrimSpace(stderr.String()))
 		}
+		m.fetchMu.Lock()
+		m.lastFetched[fetchKey] = time.Now()
+		m.fetchMu.Unlock()
 		return mirrorPath, nil
 	}
 
 	tmpMirror := mirrorPath + ".tmp-" + randHex(4)
 	_ = os.RemoveAll(tmpMirror)
-	args := append(append([]string{}, gitPrefixArgs...), "clone", "--mirror", remoteURL, tmpMirror)
+	var args []string
+	if branch != "" {
+		args = append(append([]string{}, gitPrefixArgs...), "clone", "--bare", "--no-tags", "--depth=50", "--single-branch", "--branch", branch, remoteURL, tmpMirror)
+	} else {
+		args = append(append([]string{}, gitPrefixArgs...), "clone", "--bare", "--no-tags", "--depth=50", remoteURL, tmpMirror)
+	}
 	cmd := exec.CommandContext(ctx, m.cfg.GitBin, args...)
 	if len(extraEnv) > 0 {
 		cmd.Env = append(os.Environ(), extraEnv...)
@@ -319,12 +366,15 @@ func (m *Manager) EnsureMirror(ctx context.Context, p config.Principal, repo str
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
 		_ = os.RemoveAll(tmpMirror)
-		return "", fmt.Errorf("git clone --mirror %s: %w (%s)", repo, err, strings.TrimSpace(stderr.String()))
+		return "", fmt.Errorf("git clone --bare %s: %w (%s)", repo, err, strings.TrimSpace(stderr.String()))
 	}
 	if err := os.Rename(tmpMirror, mirrorPath); err != nil {
 		_ = os.RemoveAll(tmpMirror)
 		return "", err
 	}
+	m.fetchMu.Lock()
+	m.lastFetched[fetchKey] = time.Now()
+	m.fetchMu.Unlock()
 	return mirrorPath, nil
 }
 
@@ -485,11 +535,9 @@ func (m *Manager) Checkout(ctx context.Context, p config.Principal, repo, branch
 		}, nil
 	}
 
-	// Pool miss: ensure mirror exists and run synchronous `git clone --local`.
-	if _, err := os.Stat(filepath.Join(m.MirrorPath(repo), "HEAD")); err != nil {
-		if _, err := m.EnsureMirror(ctx, p, repo); err != nil {
-			return nil, err
-		}
+	// Pool miss: ensure branch is cached in host bare mirror and run synchronous `git clone --local`.
+	if _, err := m.EnsureBranchMirror(ctx, p, repo, branch); err != nil {
+		return nil, err
 	}
 	commit, err := m.createLocalClone(ctx, repo, branch, destDir)
 	if err != nil {

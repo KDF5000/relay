@@ -321,7 +321,7 @@ func EnsurePreloadRepos(ctx context.Context, cfg *Config, execution relay.Execut
 	var client *http.Client
 	if sock != "" {
 		client = &http.Client{
-			Timeout: 30 * time.Second,
+			Timeout: 10 * time.Minute,
 			Transport: &http.Transport{
 				DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) {
 					return (&net.Dialer{}).DialContext(dctx, "unix", sock)
@@ -330,12 +330,8 @@ func EnsurePreloadRepos(ctx context.Context, cfg *Config, execution relay.Execut
 		}
 	}
 
-	outcomes := make([]PreloadOutcome, 0, len(repos))
-	for _, r := range repos {
+	checkoutOne := func(r PreloadRepo) PreloadOutcome {
 		repo := strings.Trim(strings.TrimSpace(r.Repo), "/")
-		if repo == "" {
-			continue
-		}
 		subdir := strings.Trim(strings.TrimSpace(r.Subdir), "/")
 		if subdir == "" {
 			parts := strings.Split(repo, "/")
@@ -345,18 +341,15 @@ func EnsurePreloadRepos(ctx context.Context, cfg *Config, execution relay.Execut
 			}
 		}
 		if strings.Contains(subdir, "..") || filepath.IsAbs(subdir) {
-			outcomes = append(outcomes, PreloadOutcome{Repo: repo, Branch: r.Branch, Subdir: subdir, Status: "skipped", Detail: "invalid subdir"})
-			continue
+			return PreloadOutcome{Repo: repo, Branch: r.Branch, Subdir: subdir, Status: "skipped", Detail: "invalid subdir"}
 		}
 		dest := filepath.Join(absWorkDir, subdir)
 		if info, err := os.Stat(dest); err == nil && info.IsDir() {
 			commit := readGitHead(ctx, dest)
-			outcomes = append(outcomes, PreloadOutcome{Repo: repo, Branch: r.Branch, Subdir: subdir, Commit: commit, Status: "existing"})
-			continue
+			return PreloadOutcome{Repo: repo, Branch: r.Branch, Subdir: subdir, Commit: commit, Status: "existing"}
 		}
 		if client == nil || tok == "" {
-			outcomes = append(outcomes, PreloadOutcome{Repo: repo, Branch: r.Branch, Subdir: subdir, Status: "skipped", Detail: "proxy_sock or relay_run_token not configured"})
-			continue
+			return PreloadOutcome{Repo: repo, Branch: r.Branch, Subdir: subdir, Status: "skipped", Detail: "proxy_sock or relay_run_token not configured"}
 		}
 		body, _ := json.Marshal(map[string]string{
 			"repo":     repo,
@@ -365,15 +358,13 @@ func EnsurePreloadRepos(ctx context.Context, cfg *Config, execution relay.Execut
 		})
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://unix/v1/repo/checkout", bytes.NewReader(body))
 		if err != nil {
-			outcomes = append(outcomes, PreloadOutcome{Repo: repo, Branch: r.Branch, Subdir: subdir, Status: "skipped", Detail: err.Error()})
-			continue
+			return PreloadOutcome{Repo: repo, Branch: r.Branch, Subdir: subdir, Status: "skipped", Detail: err.Error()}
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Relay-Run-Token", tok)
 		resp, err := client.Do(req)
 		if err != nil {
-			outcomes = append(outcomes, PreloadOutcome{Repo: repo, Branch: r.Branch, Subdir: subdir, Status: "skipped", Detail: err.Error()})
-			continue
+			return PreloadOutcome{Repo: repo, Branch: r.Branch, Subdir: subdir, Status: "skipped", Detail: err.Error()}
 		}
 		raw, _ := io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
@@ -390,10 +381,36 @@ func EnsurePreloadRepos(ctx context.Context, cfg *Config, execution relay.Execut
 			if detail == "" {
 				detail = fmt.Sprintf("http %d", resp.StatusCode)
 			}
-			outcomes = append(outcomes, PreloadOutcome{Repo: repo, Branch: r.Branch, Subdir: subdir, Status: "skipped", Detail: detail})
-			continue
+			return PreloadOutcome{Repo: repo, Branch: r.Branch, Subdir: subdir, Status: "skipped", Detail: detail}
 		}
-		outcomes = append(outcomes, PreloadOutcome{Repo: repo, Branch: r.Branch, Subdir: subdir, Commit: parsed.Data.Commit, Status: "ready"})
+		return PreloadOutcome{Repo: repo, Branch: r.Branch, Subdir: subdir, Commit: parsed.Data.Commit, Status: "ready"}
+	}
+
+	valid := make([]PreloadRepo, 0, len(repos))
+	for _, r := range repos {
+		if strings.Trim(strings.TrimSpace(r.Repo), "/") != "" {
+			valid = append(valid, r)
+		}
+	}
+	outcomes := make([]PreloadOutcome, len(valid))
+	if len(valid) > 0 {
+		// Run the first repo synchronously so any interactive auth card fires once cleanly,
+		// then check out remaining repos concurrently (up to 4 workers).
+		outcomes[0] = checkoutOne(valid[0])
+		if len(valid) > 1 {
+			sem := make(chan struct{}, 4)
+			var wg sync.WaitGroup
+			for i := 1; i < len(valid); i++ {
+				wg.Add(1)
+				go func(idx int, item PreloadRepo) {
+					defer wg.Done()
+					sem <- struct{}{}
+					defer func() { <-sem }()
+					outcomes[idx] = checkoutOne(item)
+				}(i, valid[i])
+			}
+			wg.Wait()
+		}
 	}
 	writeSandboxContextBlock(absWorkDir, outcomes)
 	return outcomes
