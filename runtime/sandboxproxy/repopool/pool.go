@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -183,9 +184,8 @@ func (m *Manager) CheckReadPermission(ctx context.Context, p config.Principal, r
 		} `json:"data"`
 	}
 	if statusErr != nil || json.Unmarshal(statusOut, &statusResp) != nil || !statusResp.Data.Authenticated {
-		m.permMu.Lock()
-		m.permCache[cacheKey] = permEntry{allowed: false, expiresAt: now.Add(30 * time.Second)}
-		m.permMu.Unlock()
+		// Do not negative-cache unauthenticated state: the caller may immediately
+		// hydrate the profile from the credential vault or run interactive auth and retry.
 		return fmt.Errorf("permission denied for %s on repo %s: initiator bytedcli profile is not authenticated", p.OpenID, repo)
 	}
 
@@ -322,7 +322,9 @@ func (m *Manager) EnsureBranchMirror(ctx context.Context, p config.Principal, re
 			slog.Info("bytedcli codebase jwt unavailable; falling back to host SSH for mirror", "repo", repo, "remote", remoteURL)
 		}
 	} else {
-		gitPrefixArgs = []string{"-c", "http.extraHeader=Authorization: Bearer " + jwt}
+		basic := base64.StdEncoding.EncodeToString([]byte("oauth2:" + jwt))
+		gitPrefixArgs = []string{"-c", "credential.helper=", "-c", "http.extraHeader=Authorization: Basic " + basic}
+		extraEnv = []string{"GIT_TERMINAL_PROMPT=0"}
 	}
 
 	if mirrorExists {
