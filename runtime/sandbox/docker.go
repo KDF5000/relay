@@ -43,10 +43,33 @@ type Config struct {
 	User          string   `json:"user,omitempty"`           // default "<uid>:<gid>"
 	IdleStop      string   `json:"idle_stop,omitempty"`      // e.g. "12h"
 	IdleRemove    string   `json:"idle_remove,omitempty"`    // e.g. "168h"
+	OnlyPoolMode  bool     `json:"only_pool_mode,omitempty"` // when true, only sandbox runs with source.metadata.execution_mode=="pool"
 }
 
 func (c *Config) Enabled() bool {
 	return c != nil && strings.EqualFold(strings.TrimSpace(c.Mode), "docker")
+}
+
+// ShouldSandbox returns true when this specific execution should run inside a
+// Docker sandbox container. When cfg.OnlyPoolMode is true, fixed-mode runs
+// execute directly on the host while pool-mode runs execute in Docker.
+func ShouldSandbox(cfg *Config, execution relay.Execution) bool {
+	if !cfg.Enabled() {
+		return false
+	}
+	if !cfg.OnlyPoolMode {
+		return true
+	}
+	if len(execution.Source.Metadata) == 0 {
+		return false
+	}
+	var meta struct {
+		ExecutionMode string `json:"execution_mode"`
+	}
+	if json.Unmarshal(execution.Source.Metadata, &meta) != nil {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(meta.ExecutionMode), "pool")
 }
 
 // UnmarshalJSON accepts either a structured sandbox object or ignores legacy
@@ -441,7 +464,7 @@ func writeSandboxContextBlock(workDir string, outcomes []PreloadOutcome) {
 // BuildExecCommand returns either a direct host exec.Cmd (when sandbox is disabled)
 // or a `docker exec` Cmd running inside the conversation's reusable zero-credential container.
 func BuildExecCommand(ctx context.Context, cfg *Config, execution relay.Execution, workDir string, env []string, binary string, args ...string) (*exec.Cmd, error) {
-	if !cfg.Enabled() {
+	if !ShouldSandbox(cfg, execution) {
 		cmd := exec.CommandContext(ctx, binary, args...)
 		cmd.Dir = workDir
 		cmd.Env = env
@@ -612,7 +635,7 @@ func Probe(ctx context.Context, cfg *Config) ProbeStatus {
 // so multi-turn conversations reuse both the same container and the same mounted
 // workspace directory (preserving preloaded repos and user files across turns).
 func ResolveWorkDir(cfg *Config, execution relay.Execution, root string) string {
-	if cfg.Enabled() {
+	if ShouldSandbox(cfg, execution) {
 		if key := ReuseKey(execution, ""); key != "" && key != execution.RunID {
 			return filepath.Join(root, ContainerName(key))
 		}
