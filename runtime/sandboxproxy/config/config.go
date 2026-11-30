@@ -75,9 +75,6 @@ func (cfg *Config) ApplyDefaults() {
 	if cfg.HMACSecret == "" {
 		cfg.HMACSecret = os.Getenv("RELAY_PROXY_HMAC_SECRET")
 	}
-	if cfg.HMACSecret == "" {
-		cfg.HMACSecret = os.Getenv("STEER_PROXY_HMAC_SECRET")
-	}
 	for i := range cfg.Repos {
 		if cfg.Repos[i].PoolSize <= 0 {
 			cfg.Repos[i].PoolSize = 2

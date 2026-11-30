@@ -76,7 +76,7 @@ func (c *Config) containerSock() string {
 	if c != nil && strings.TrimSpace(c.ContainerSock) != "" {
 		return c.ContainerSock
 	}
-	return "/run/steer/proxy.sock"
+	return "/run/relay/proxy.sock"
 }
 
 func (c *Config) userSpec() string {
@@ -122,14 +122,14 @@ func ReuseKey(execution relay.Execution, workDir string) string {
 func ExtractRunToken(execution relay.Execution) string {
 	if len(execution.Source.Metadata) > 0 {
 		var meta struct {
-			SteerRunToken string `json:"steer_run_token"`
+			RelayRunToken string `json:"relay_run_token"`
 		}
-		if json.Unmarshal(execution.Source.Metadata, &meta) == nil && strings.TrimSpace(meta.SteerRunToken) != "" {
-			return strings.TrimSpace(meta.SteerRunToken)
+		if json.Unmarshal(execution.Source.Metadata, &meta) == nil && strings.TrimSpace(meta.RelayRunToken) != "" {
+			return strings.TrimSpace(meta.RelayRunToken)
 		}
 	}
 	if execution.Runtime.Labels != nil {
-		if tok := strings.TrimSpace(execution.Runtime.Labels["steer_run_token"]); tok != "" {
+		if tok := strings.TrimSpace(execution.Runtime.Labels["relay_run_token"]); tok != "" {
 			return tok
 		}
 	}
@@ -318,7 +318,7 @@ func EnsurePreloadRepos(ctx context.Context, cfg *Config, execution relay.Execut
 			continue
 		}
 		if client == nil || tok == "" {
-			outcomes = append(outcomes, PreloadOutcome{Repo: repo, Branch: r.Branch, Subdir: subdir, Status: "skipped", Detail: "proxy_sock or steer_run_token not configured"})
+			outcomes = append(outcomes, PreloadOutcome{Repo: repo, Branch: r.Branch, Subdir: subdir, Status: "skipped", Detail: "proxy_sock or relay_run_token not configured"})
 			continue
 		}
 		body, _ := json.Marshal(map[string]string{
@@ -332,7 +332,7 @@ func EnsurePreloadRepos(ctx context.Context, cfg *Config, execution relay.Execut
 			continue
 		}
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-Steer-Run-Token", tok)
+		req.Header.Set("X-Relay-Run-Token", tok)
 		resp, err := client.Do(req)
 		if err != nil {
 			outcomes = append(outcomes, PreloadOutcome{Repo: repo, Branch: r.Branch, Subdir: subdir, Status: "skipped", Detail: err.Error()})
@@ -371,8 +371,8 @@ func readGitHead(ctx context.Context, dir string) string {
 }
 
 const (
-	sandboxCtxBegin = "<!-- BEGIN STEER-SANDBOX-CONTEXT -->"
-	sandboxCtxEnd   = "<!-- END STEER-SANDBOX-CONTEXT -->"
+	sandboxCtxBegin = "<!-- BEGIN RELAY-SANDBOX-CONTEXT -->"
+	sandboxCtxEnd   = "<!-- END RELAY-SANDBOX-CONTEXT -->"
 )
 
 func writeSandboxContextBlock(workDir string, outcomes []PreloadOutcome) {
@@ -456,10 +456,10 @@ func BuildExecCommand(ctx context.Context, cfg *Config, execution relay.Executio
 		execArgs = append(execArgs, "-e", kv)
 	}
 	if cfg.ProxySock != "" {
-		execArgs = append(execArgs, "-e", "STEER_PROXY_SOCK="+cfg.containerSock())
+		execArgs = append(execArgs, "-e", "RELAY_PROXY_SOCK="+cfg.containerSock())
 	}
 	if tok := ExtractRunToken(execution); tok != "" {
-		execArgs = append(execArgs, "-e", "STEER_RUN_TOKEN="+tok)
+		execArgs = append(execArgs, "-e", "RELAY_RUN_TOKEN="+tok)
 	}
 	execArgs = append(execArgs, name, binary)
 	execArgs = append(execArgs, args...)
@@ -584,7 +584,7 @@ func Probe(ctx context.Context, cfg *Config) ProbeStatus {
 		conn, err := net.DialTimeout("unix", sock, 500*time.Millisecond)
 		if err != nil {
 			if st.Reason == "" {
-				st.Reason = "steer-proxy unreachable"
+				st.Reason = "sandbox proxy unreachable"
 			}
 		} else {
 			_ = conn.Close()

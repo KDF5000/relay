@@ -39,7 +39,7 @@ func TestExecPolicyAndAuth(t *testing.T) {
 
 	// 2. Allowed command -> 200
 	req = httptest.NewRequest(http.MethodPost, "/v1/exec", bytes.NewBufferString(`{"tool":"echo","args":["hello"]}`))
-	req.Header.Set("X-Steer-Run-Token", "valid-tok")
+	req.Header.Set("X-Relay-Run-Token", "valid-tok")
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -53,7 +53,7 @@ func TestExecPolicyAndAuth(t *testing.T) {
 
 	// 3. High-risk command matching require_approval -> 403 approval_required
 	req = httptest.NewRequest(http.MethodPost, "/v1/exec", bytes.NewBufferString(`{"tool":"echo","args":["danger-op","--force"]}`))
-	req.Header.Set("X-Steer-Run-Token", "valid-tok")
+	req.Header.Set("X-Relay-Run-Token", "valid-tok")
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusForbidden {
@@ -87,7 +87,7 @@ func TestStatelessHMACRunToken(t *testing.T) {
 		t.Fatalf("sign: %v", err)
 	}
 	req := httptest.NewRequest(http.MethodPost, "/v1/exec", bytes.NewBufferString(`{"tool":"echo","args":["ok"]}`))
-	req.Header.Set("X-Steer-Run-Token", validTok)
+	req.Header.Set("X-Relay-Run-Token", validTok)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -100,7 +100,7 @@ func TestStatelessHMACRunToken(t *testing.T) {
 		Exp:    time.Now().Add(-time.Minute).Unix(),
 	})
 	req = httptest.NewRequest(http.MethodPost, "/v1/exec", bytes.NewBufferString(`{"tool":"echo","args":["ok"]}`))
-	req.Header.Set("X-Steer-Run-Token", expTok)
+	req.Header.Set("X-Relay-Run-Token", expTok)
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusUnauthorized {
@@ -109,7 +109,7 @@ func TestStatelessHMACRunToken(t *testing.T) {
 
 	// Tampered token -> 401
 	req = httptest.NewRequest(http.MethodPost, "/v1/exec", bytes.NewBufferString(`{"tool":"echo","args":["ok"]}`))
-	req.Header.Set("X-Steer-Run-Token", validTok+"x")
+	req.Header.Set("X-Relay-Run-Token", validTok+"x")
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusUnauthorized {

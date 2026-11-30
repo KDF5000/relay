@@ -36,7 +36,7 @@ func TestContainerNameAndReuseKey(t *testing.T) {
 }
 
 func TestExtractRunTokenAndEnvFilter(t *testing.T) {
-	meta, _ := json.Marshal(map[string]string{"steer_run_token": "tok_from_meta"})
+	meta, _ := json.Marshal(map[string]string{"relay_run_token": "tok_from_meta"})
 	exec1 := relay.Execution{
 		Source: relay.Source{Metadata: meta},
 	}
@@ -45,7 +45,7 @@ func TestExtractRunTokenAndEnvFilter(t *testing.T) {
 	}
 
 	exec2 := relay.Execution{
-		Runtime: relay.RuntimeRequirement{Labels: map[string]string{"steer_run_token": "tok_from_label"}},
+		Runtime: relay.RuntimeRequirement{Labels: map[string]string{"relay_run_token": "tok_from_label"}},
 	}
 	if got := ExtractRunToken(exec2); got != "tok_from_label" {
 		t.Fatalf("expected tok_from_label, got %q", got)
@@ -81,7 +81,7 @@ func TestDockerSandboxRealContainerReuse(t *testing.T) {
 		Mode:  "docker",
 		Image: "steer-task:dev",
 	}
-	meta1, _ := json.Marshal(map[string]string{"steer_run_token": "turn-1-token", "steer_conversation_id": "e2e_" + t.Name()})
+	meta1, _ := json.Marshal(map[string]string{"relay_run_token": "turn-1-token", "steer_conversation_id": "e2e_" + t.Name()})
 	exec1 := relay.Execution{
 		RunID:  "run_e2e_1",
 		Source: relay.Source{Metadata: meta1},
@@ -92,7 +92,7 @@ func TestDockerSandboxRealContainerReuse(t *testing.T) {
 	})
 
 	// Turn 1: creates container and injects turn-1-token
-	cmd1, err := BuildExecCommand(ctx, cfg, exec1, workDir, []string{"KRB5CCNAME=FILE:/tmp/secret", "SAFE_FOO=bar"}, "sh", "-c", "printf '%s|%s|%s' \"$STEER_RUN_TOKEN\" \"$SAFE_FOO\" \"${KRB5CCNAME:-none}\"")
+	cmd1, err := BuildExecCommand(ctx, cfg, exec1, workDir, []string{"KRB5CCNAME=FILE:/tmp/secret", "SAFE_FOO=bar"}, "sh", "-c", "printf '%s|%s|%s' \"$RELAY_RUN_TOKEN\" \"$SAFE_FOO\" \"${KRB5CCNAME:-none}\"")
 	if err != nil {
 		t.Fatalf("turn 1 build: %v", err)
 	}
@@ -105,11 +105,11 @@ func TestDockerSandboxRealContainerReuse(t *testing.T) {
 	}
 
 	// Turn 2: reuses the SAME container with a DIFFERENT per-turn STEER_RUN_TOKEN!
-	meta2, _ := json.Marshal(map[string]string{"steer_run_token": "turn-2-other-user", "steer_conversation_id": "e2e_" + t.Name()})
+	meta2, _ := json.Marshal(map[string]string{"relay_run_token": "turn-2-other-user", "steer_conversation_id": "e2e_" + t.Name()})
 	exec2 := exec1
 	exec2.RunID = "run_e2e_2"
 	exec2.Source.Metadata = meta2
-	cmd2, err := BuildExecCommand(ctx, cfg, exec2, workDir, nil, "sh", "-c", "printf '%s' \"$STEER_RUN_TOKEN\"")
+	cmd2, err := BuildExecCommand(ctx, cfg, exec2, workDir, nil, "sh", "-c", "printf '%s' \"$RELAY_RUN_TOKEN\"")
 	if err != nil {
 		t.Fatalf("turn 2 build: %v", err)
 	}
@@ -153,7 +153,7 @@ func TestEnsurePreloadReposAndAgentsMD(t *testing.T) {
 	defer srv.Close()
 
 	meta, _ := json.Marshal(map[string]any{
-		"steer_run_token": "tok_test",
+		"relay_run_token": "tok_test",
 		"preload_repos": []PreloadRepo{
 			{Repo: "storage/bytestore", Branch: "dev-v2.3.1", Subdir: "bytestore-v2.3.1"},
 			{Repo: "private/forbidden", Branch: "main", Subdir: "forbidden"},

@@ -64,7 +64,7 @@ func (s *Server) RegisterToken(token string, p config.Principal) {
 }
 
 func (s *Server) lookupPrincipal(r *http.Request) (config.Principal, bool) {
-	tok := r.Header.Get("X-Steer-Run-Token")
+	tok := r.Header.Get("X-Relay-Run-Token")
 	if tok == "" {
 		return config.Principal{}, false
 	}

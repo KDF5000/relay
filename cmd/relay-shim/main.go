@@ -21,17 +21,11 @@ import (
 func main() {
 	sock := os.Getenv("RELAY_PROXY_SOCK")
 	if sock == "" {
-		sock = os.Getenv("STEER_PROXY_SOCK")
-	}
-	if sock == "" {
-		sock = "/run/steer/proxy.sock"
+		sock = "/run/relay/proxy.sock"
 	}
 	token := os.Getenv("RELAY_RUN_TOKEN")
 	if token == "" {
-		token = os.Getenv("STEER_RUN_TOKEN")
-	}
-	if token == "" {
-		fmt.Fprintln(os.Stderr, "relay-shim: RELAY_RUN_TOKEN / STEER_RUN_TOKEN is not set")
+		fmt.Fprintln(os.Stderr, "relay-shim: RELAY_RUN_TOKEN is not set")
 		os.Exit(126)
 	}
 
@@ -45,9 +39,8 @@ func main() {
 
 	tool := filepath.Base(os.Args[0])
 	args := os.Args[1:]
-	isShim := tool == "relay-shim" || tool == "steer-shim"
 
-	if isShim && len(args) >= 1 && args[0] == "repo-checkout" {
+	if tool == "relay-shim" && len(args) >= 1 && args[0] == "repo-checkout" {
 		if len(args) < 4 {
 			fmt.Fprintln(os.Stderr, "usage: relay-shim repo-checkout <repo> <branch> <dest_dir>")
 			os.Exit(2)
@@ -59,7 +52,7 @@ func main() {
 		})
 		req, _ := http.NewRequest(http.MethodPost, "http://unix/v1/repo/checkout", bytes.NewReader(reqBody))
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-Steer-Run-Token", token)
+		req.Header.Set("X-Relay-Run-Token", token)
 		resp, err := client.Do(req)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "relay-shim: %v\n", err)
@@ -75,7 +68,7 @@ func main() {
 		return
 	}
 
-	if isShim && len(args) >= 1 {
+	if tool == "relay-shim" && len(args) >= 1 {
 		tool = args[0]
 		args = args[1:]
 	}
@@ -96,7 +89,7 @@ func main() {
 	})
 	req, _ := http.NewRequest(http.MethodPost, "http://unix/v1/exec", bytes.NewReader(reqBody))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Steer-Run-Token", token)
+	req.Header.Set("X-Relay-Run-Token", token)
 
 	resp, err := client.Do(req)
 	if err != nil {
