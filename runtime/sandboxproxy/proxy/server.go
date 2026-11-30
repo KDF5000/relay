@@ -43,10 +43,12 @@ type CheckoutRequest struct {
 }
 
 type Server struct {
-	cfg    *config.Config
-	pool   *repopool.Manager
-	mu     sync.RWMutex
-	tokens map[string]config.Principal
+	cfg       *config.Config
+	pool      *repopool.Manager
+	mu        sync.RWMutex
+	tokens    map[string]config.Principal
+	authMu    sync.Mutex
+	authLocks map[string]*sync.Mutex
 }
 
 func NewServer(cfg *config.Config, pool *repopool.Manager) *Server {
@@ -140,6 +142,17 @@ func (s *Server) handleExec(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		writeJSON(w, http.StatusForbidden, ExecResponse{Error: fmt.Sprintf("tool %q is not allowed", req.Tool)})
 		return
+	}
+
+	if tcfg.Auth != nil {
+		if err := s.ensureToolAuth(r.Context(), r.Header.Get("X-Relay-Run-Token"), principal, req.Tool, tcfg); err != nil {
+			writeJSON(w, http.StatusForbidden, ExecResponse{
+				Error:     err.Error(),
+				Initiator: principal.OpenID,
+				ExitCode:  126,
+			})
+			return
+		}
 	}
 
 	joinedArgs := strings.Join(req.Args, " ")
@@ -251,6 +264,15 @@ func (s *Server) handleRepoCheckout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err := s.pool.Checkout(r.Context(), principal, req.Repo, req.Branch, req.DestDir)
+	if err != nil && strings.Contains(err.Error(), "not authenticated") {
+		if tcfg, ok := s.cfg.Tools["bytedcli"]; ok && tcfg.Auth != nil {
+			if authErr := s.ensureToolAuth(r.Context(), r.Header.Get("X-Relay-Run-Token"), principal, "bytedcli", tcfg); authErr == nil {
+				res, err = s.pool.Checkout(r.Context(), principal, req.Repo, req.Branch, req.DestDir)
+			} else {
+				err = authErr
+			}
+		}
+	}
 	if err != nil {
 		code := http.StatusInternalServerError
 		if strings.Contains(err.Error(), "permission denied") {

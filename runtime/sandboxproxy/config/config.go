@@ -15,10 +15,21 @@ type Config struct {
 	PermCacheSec        int                   `json:"perm_cache_sec"`
 	HMACSecret          string                `json:"hmac_secret,omitempty"`
 	ChallengeURL        string                `json:"challenge_url,omitempty"`
+	VaultURL            string                `json:"vault_url,omitempty"`
 	ChallengeTimeoutSec int                   `json:"challenge_timeout_sec,omitempty"`
 	Tools               map[string]ToolConfig `json:"tools"`
 	Repos               []RepoConfig          `json:"repos"`
 	RunTokens           map[string]Principal  `json:"run_tokens,omitempty"`
+}
+
+type ToolAuthConfig struct {
+	Provider    string   `json:"provider,omitempty"`     // vault key, defaults to tool name
+	CheckCmd    []string `json:"check_cmd,omitempty"`    // args passed to ToolConfig.Bin to check auth status
+	BeginCmd    []string `json:"begin_cmd,omitempty"`    // args passed to ToolConfig.Bin to initiate login and emit auth URL
+	CompleteCmd []string `json:"complete_cmd,omitempty"` // optional args for 2-step non-blocking login (e.g. --complete)
+	VaultDir    string   `json:"vault_dir,omitempty"`    // portable per-user credential dir synced with control-plane vault
+	Title       string   `json:"title,omitempty"`        // Feishu card title
+	Summary     string   `json:"summary,omitempty"`      // Feishu card description
 }
 
 type ToolConfig struct {
@@ -27,6 +38,7 @@ type ToolConfig struct {
 	UnsetEnv        []string          `json:"unset_env,omitempty"`
 	RequireApproval []string          `json:"require_approval,omitempty"`
 	TimeoutSec      int               `json:"timeout_sec,omitempty"`
+	Auth            *ToolAuthConfig   `json:"auth,omitempty"`
 }
 
 type RepoConfig struct {
@@ -79,6 +91,9 @@ func (cfg *Config) ApplyDefaults() {
 	}
 	if cfg.ChallengeURL == "" {
 		cfg.ChallengeURL = os.Getenv("RELAY_CHALLENGE_URL")
+	}
+	if cfg.VaultURL == "" {
+		cfg.VaultURL = os.Getenv("RELAY_VAULT_URL")
 	}
 	if cfg.ChallengeTimeoutSec <= 0 {
 		cfg.ChallengeTimeoutSec = 120
