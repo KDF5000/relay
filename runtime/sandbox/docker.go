@@ -168,17 +168,26 @@ func EnsureContainer(ctx context.Context, cfg *Config, key, workDir string) (str
 	defer mu.Unlock()
 
 	dockerBin := cfg.dockerBin()
-	stateOut, err := exec.CommandContext(ctx, dockerBin, "inspect", "-f", "{{.State.Running}}", name).Output()
+	inspectOut, err := exec.CommandContext(ctx, dockerBin, "inspect", "-f", `{{.State.Running}}|{{index .Config.Labels "`+LabelWorkDir+`"}}`, name).Output()
 	if err == nil {
-		state := strings.TrimSpace(string(stateOut))
-		if state == "true" {
+		parts := strings.SplitN(strings.TrimSpace(string(inspectOut)), "|", 2)
+		running := len(parts) > 0 && parts[0] == "true"
+		mountedWorkDir := ""
+		if len(parts) > 1 {
+			mountedWorkDir = strings.TrimSpace(parts[1])
+		}
+		if mountedWorkDir == absWorkDir {
+			if running {
+				return name, nil
+			}
+			startCmd := exec.CommandContext(ctx, dockerBin, "start", name)
+			if out, startErr := startCmd.CombinedOutput(); startErr != nil {
+				return "", fmt.Errorf("sandbox: docker start %s: %w (%s)", name, startErr, strings.TrimSpace(string(out)))
+			}
 			return name, nil
 		}
-		startCmd := exec.CommandContext(ctx, dockerBin, "start", name)
-		if out, startErr := startCmd.CombinedOutput(); startErr != nil {
-			return "", fmt.Errorf("sandbox: docker start %s: %w (%s)", name, startErr, strings.TrimSpace(string(out)))
-		}
-		return name, nil
+		// Existing container was bound to a different host workdir; recreate cleanly.
+		_ = exec.CommandContext(ctx, dockerBin, "rm", "-f", name).Run()
 	}
 
 	args := []string{
@@ -597,6 +606,18 @@ func Probe(ctx context.Context, cfg *Config) ProbeStatus {
 
 	st.PoolReady = st.DockerReady && st.ProxyReady
 	return st
+}
+
+// ResolveWorkDir returns a stable per-session directory when sandbox is enabled
+// so multi-turn conversations reuse both the same container and the same mounted
+// workspace directory (preserving preloaded repos and user files across turns).
+func ResolveWorkDir(cfg *Config, execution relay.Execution, root string) string {
+	if cfg.Enabled() {
+		if key := ReuseKey(execution, ""); key != "" && key != execution.RunID {
+			return filepath.Join(root, ContainerName(key))
+		}
+	}
+	return filepath.Join(root, execution.RunID)
 }
 
 // ParseTimeoutSeconds helper kept exported for tests.

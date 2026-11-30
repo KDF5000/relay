@@ -45,7 +45,7 @@ func executeAppServer(ctx context.Context, config Config, execution relay.Execut
 		if root == "" {
 			root = filepath.Join(os.TempDir(), "relay-runs")
 		}
-		workDir = filepath.Join(root, execution.RunID)
+		workDir = runtimesandbox.ResolveWorkDir(config.Sandbox, execution, root)
 	}
 	if err := os.MkdirAll(workDir, 0o755); err != nil {
 		return relay.Result{}, err
