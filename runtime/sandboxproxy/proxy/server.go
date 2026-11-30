@@ -89,6 +89,7 @@ func (s *Server) Handler() http.Handler {
 	})
 	mux.HandleFunc("/v1/exec", s.handleExec)
 	mux.HandleFunc("/v1/repo/checkout", s.handleRepoCheckout)
+	mux.HandleFunc("/v1/challenge", s.handleChallenge)
 	return mux
 }
 
@@ -144,13 +145,44 @@ func (s *Server) handleExec(w http.ResponseWriter, r *http.Request) {
 	joinedArgs := strings.Join(req.Args, " ")
 	for _, pat := range tcfg.RequireApproval {
 		if matchPattern(pat, joinedArgs) {
-			writeJSON(w, http.StatusForbidden, ExecResponse{
-				Error:            fmt.Sprintf("action %q requires initiator approval card", req.Tool+" "+joinedArgs),
-				ApprovalRequired: true,
-				Initiator:        principal.OpenID,
-				ExitCode:         126,
+			if strings.TrimSpace(s.cfg.ChallengeURL) == "" {
+				writeJSON(w, http.StatusForbidden, ExecResponse{
+					Error:            fmt.Sprintf("action %q requires initiator approval card", req.Tool+" "+joinedArgs),
+					ApprovalRequired: true,
+					Initiator:        principal.OpenID,
+					ExitCode:         126,
+				})
+				return
+			}
+			ch, err := s.requestChallenge(r.Context(), r.Header.Get("X-Relay-Run-Token"), AuthChallengeRequest{
+				Kind:     "approval",
+				Provider: req.Tool,
+				Title:    "高危操作审批",
+				Summary:  strings.TrimSpace(req.Tool + " " + joinedArgs),
 			})
-			return
+			if err != nil {
+				writeJSON(w, http.StatusForbidden, ExecResponse{
+					Error:            fmt.Sprintf("approval challenge failed: %v", err),
+					ApprovalRequired: true,
+					Initiator:        principal.OpenID,
+					ExitCode:         126,
+				})
+				return
+			}
+			if ch.Status != "approved" {
+				reason := ch.Reason
+				if reason == "" {
+					reason = ch.Status
+				}
+				writeJSON(w, http.StatusForbidden, ExecResponse{
+					Error:            fmt.Sprintf("action %q not approved (%s)", req.Tool+" "+joinedArgs, reason),
+					ApprovalRequired: true,
+					Initiator:        principal.OpenID,
+					ExitCode:         126,
+				})
+				return
+			}
+			break
 		}
 	}
 
@@ -228,6 +260,31 @@ func (s *Server) handleRepoCheckout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": res})
+}
+
+func (s *Server) handleChallenge(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})
+		return
+	}
+	if _, ok := s.lookupPrincipal(r); !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "unauthorized run token"})
+		return
+	}
+	var req AuthChallengeRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Summary) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "summary is required"})
+		return
+	}
+	if req.Kind == "" {
+		req.Kind = "approval"
+	}
+	res, err := s.requestChallenge(r.Context(), r.Header.Get("X-Relay-Run-Token"), req)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": res.Status == "approved", "data": res})
 }
 
 func buildEnv(base []string, unset []string, overrides map[string]string, p config.Principal) []string {

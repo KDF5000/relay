@@ -40,6 +40,75 @@ func main() {
 	tool := filepath.Base(os.Args[0])
 	args := os.Args[1:]
 
+	if tool == "relay-shim" && len(args) >= 1 && args[0] == "challenge" {
+		kind := "approval"
+		provider := ""
+		title := ""
+		summary := ""
+		authURL := ""
+		for i := 1; i < len(args); i++ {
+			switch args[i] {
+			case "--kind":
+				if i+1 < len(args) {
+					kind = args[i+1]
+					i++
+				}
+			case "--provider":
+				if i+1 < len(args) {
+					provider = args[i+1]
+					i++
+				}
+			case "--title":
+				if i+1 < len(args) {
+					title = args[i+1]
+					i++
+				}
+			case "--summary":
+				if i+1 < len(args) {
+					summary = args[i+1]
+					i++
+				}
+			case "--url":
+				if i+1 < len(args) {
+					authURL = args[i+1]
+					i++
+				}
+			}
+		}
+		if summary == "" {
+			fmt.Fprintln(os.Stderr, "usage: relay-shim challenge --kind <approval|url> --summary <text> [--title <text>] [--provider <name>] [--url <auth_url>]")
+			os.Exit(2)
+		}
+		reqBody, _ := json.Marshal(proxy.AuthChallengeRequest{
+			Kind:     kind,
+			Provider: provider,
+			Title:    title,
+			Summary:  summary,
+			AuthURL:  authURL,
+		})
+		req, _ := http.NewRequest(http.MethodPost, "http://unix/v1/challenge", bytes.NewReader(reqBody))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Relay-Run-Token", token)
+		resp, err := client.Do(req)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "relay-shim: %v\n", err)
+			os.Exit(1)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		fmt.Println(string(body))
+		if resp.StatusCode >= 400 {
+			os.Exit(1)
+		}
+		var parsed struct {
+			OK bool `json:"ok"`
+		}
+		if json.Unmarshal(body, &parsed) == nil && !parsed.OK {
+			os.Exit(126)
+		}
+		return
+	}
+
 	if tool == "relay-shim" && len(args) >= 1 && args[0] == "repo-checkout" {
 		if len(args) < 4 {
 			fmt.Fprintln(os.Stderr, "usage: relay-shim repo-checkout <repo> <branch> <dest_dir>")

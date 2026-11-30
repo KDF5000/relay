@@ -8,15 +8,17 @@ import (
 )
 
 type Config struct {
-	SocketPath   string                `json:"socket_path"`
-	DataDir      string                `json:"data_dir"`
-	BytedCLIBin  string                `json:"bytedcli_bin"`
-	GitBin       string                `json:"git_bin"`
-	PermCacheSec int                   `json:"perm_cache_sec"`
-	HMACSecret   string                `json:"hmac_secret,omitempty"`
-	Tools        map[string]ToolConfig `json:"tools"`
-	Repos        []RepoConfig          `json:"repos"`
-	RunTokens    map[string]Principal  `json:"run_tokens,omitempty"`
+	SocketPath          string                `json:"socket_path"`
+	DataDir             string                `json:"data_dir"`
+	BytedCLIBin         string                `json:"bytedcli_bin"`
+	GitBin              string                `json:"git_bin"`
+	PermCacheSec        int                   `json:"perm_cache_sec"`
+	HMACSecret          string                `json:"hmac_secret,omitempty"`
+	ChallengeURL        string                `json:"challenge_url,omitempty"`
+	ChallengeTimeoutSec int                   `json:"challenge_timeout_sec,omitempty"`
+	Tools               map[string]ToolConfig `json:"tools"`
+	Repos               []RepoConfig          `json:"repos"`
+	RunTokens           map[string]Principal  `json:"run_tokens,omitempty"`
 }
 
 type ToolConfig struct {
@@ -74,6 +76,12 @@ func (cfg *Config) ApplyDefaults() {
 	}
 	if cfg.HMACSecret == "" {
 		cfg.HMACSecret = os.Getenv("RELAY_PROXY_HMAC_SECRET")
+	}
+	if cfg.ChallengeURL == "" {
+		cfg.ChallengeURL = os.Getenv("RELAY_CHALLENGE_URL")
+	}
+	if cfg.ChallengeTimeoutSec <= 0 {
+		cfg.ChallengeTimeoutSec = 120
 	}
 	for i := range cfg.Repos {
 		if cfg.Repos[i].PoolSize <= 0 {
