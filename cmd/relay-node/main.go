@@ -153,6 +153,34 @@ func main() {
 			}
 		}
 	}
+	if hasSandbox {
+		skillRoot := strings.TrimSpace(cfg.SkillCacheRoot)
+		if skillRoot == "" {
+			if defaultRoot, err := relay.DefaultSkillCacheRoot(); err == nil {
+				skillRoot = defaultRoot
+			}
+		}
+		if skillRoot != "" {
+			if absRoot, err := filepath.Abs(skillRoot); err == nil {
+				skillRoot = absRoot
+			}
+			_ = os.MkdirAll(skillRoot, 0o755)
+			realRoot := skillRoot
+			if resolved, err := filepath.EvalSymlinks(skillRoot); err == nil && resolved != "" {
+				realRoot = resolved
+			}
+			for index := range cfg.Runtimes {
+				sb := cfg.Runtimes[index].Sandbox
+				if !sb.Enabled() {
+					continue
+				}
+				appendUniqueMount(sb, realRoot+":"+skillRoot+":ro")
+				if realRoot != skillRoot {
+					appendUniqueMount(sb, realRoot+":"+realRoot+":ro")
+				}
+			}
+		}
+	}
 
 	executors := node.ExecutorMap{}
 	cfg.Node.Runtimes = nil
@@ -634,6 +662,18 @@ func isAntigravity(item runtimeConfig) bool {
 
 func antigravityConfig(item runtimeConfig) runtimeantigravity.Config {
 	return runtimeantigravity.Config{Config: agentConfig(item), ReasoningEffort: item.ReasoningEffort, Protocol: item.Protocol}
+}
+
+func appendUniqueMount(sb *runtimesandbox.Config, mount string) {
+	if sb == nil || mount == "" {
+		return
+	}
+	for _, existing := range sb.ExtraMounts {
+		if existing == mount {
+			return
+		}
+	}
+	sb.ExtraMounts = append(sb.ExtraMounts, mount)
 }
 
 func mergeSandboxLabels(ctx context.Context, base map[string]string, runtimes []runtimeConfig) map[string]string {
