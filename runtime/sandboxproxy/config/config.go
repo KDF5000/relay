@@ -32,6 +32,15 @@ type ToolAuthConfig struct {
 	Summary     string   `json:"summary,omitempty"`      // Feishu card description
 }
 
+type SSHPolicyConfig struct {
+	Enabled              bool     `json:"enabled,omitempty"`
+	RequireAuthTool      string   `json:"require_auth_tool,omitempty"`      // e.g. "bytedcli" — require initiator auth & resolve user identity for audit log
+	AllowedJumpHosts     []string `json:"allowed_jump_hosts,omitempty"`     // optional jump host allowlist; empty allows any valid hostname/IP
+	DefaultJumpUser      string   `json:"default_jump_user,omitempty"`      // rewrite container placeholder jump user (e.g. root/nobody/empty) to host SSH user
+	RequireApprovalWrite bool     `json:"require_approval_write,omitempty"` // require initiator approval card for write commands and root logins
+	AuditLogPath         string   `json:"audit_log_path,omitempty"`         // JSONL audit log path (defaults to <data_dir>/ssh-audit.jsonl)
+}
+
 type ToolConfig struct {
 	Bin             string            `json:"bin"`
 	Env             map[string]string `json:"env,omitempty"`
@@ -40,6 +49,7 @@ type ToolConfig struct {
 	TimeoutSec      int               `json:"timeout_sec,omitempty"`
 	Auth            *ToolAuthConfig   `json:"auth,omitempty"`
 	SharedFiles     map[string]string `json:"shared_files,omitempty"` // host src -> per-user dst symlinks (e.g. shared plugin-lock.json)
+	SSHPolicy       *SSHPolicyConfig  `json:"ssh_policy,omitempty"`   // controlled SSH gateway with read/write classification and approval
 }
 
 type RepoConfig struct {

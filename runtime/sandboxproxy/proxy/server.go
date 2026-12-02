@@ -49,6 +49,8 @@ type Server struct {
 	tokens    map[string]config.Principal
 	authMu    sync.Mutex
 	authLocks map[string]*sync.Mutex
+	idMu      sync.Mutex
+	idCache   map[string]sshIdentity
 }
 
 func NewServer(cfg *config.Config, pool *repopool.Manager) *Server {
@@ -160,6 +162,11 @@ func (s *Server) handleExec(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+	}
+
+	if tcfg.SSHPolicy != nil && tcfg.SSHPolicy.Enabled {
+		s.handleSSHExec(w, r, principal, req, tcfg)
+		return
 	}
 
 	if tcfg.Auth != nil {
