@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os/exec"
 	"strings"
 
@@ -50,17 +51,32 @@ func (e Executor) Execute(ctx context.Context, execution relay.Execution) (relay
 		args = append(args, "--disallowedTools", strings.Join(config.DisallowedTools, ","))
 	}
 	args = append(args, config.ExtraArgs...)
+	interactive := execution.Interactions != nil
+	if interactive {
+		args = append(args, "--input-format", "stream-json", "--permission-prompt-tool", "stdio")
+	}
 	prompt := execution.Instructions.Prompt
 	if len(run.ImagePaths) > 0 {
 		prompt += "\nInput images:\n@" + strings.Join(run.ImagePaths, "\n@") + "\n"
 	}
 	env := agentcli.Environment(config, run, "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN")
-	command, err := runtimesandbox.BuildExecCommand(ctx, config.Sandbox, execution, run.WorkDir, env, binary, args...)
+	processCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	command, err := runtimesandbox.BuildExecCommand(processCtx, config.Sandbox, execution, run.WorkDir, env, binary, args...)
 	if err != nil {
 		return relay.Result{}, fmt.Errorf("relay claude: sandbox: %w", err)
 	}
 	runtimeprocess.Configure(command)
-	command.Stdin = strings.NewReader(prompt)
+	var stdin io.WriteCloser
+	if interactive {
+		stdin, err = command.StdinPipe()
+		if err != nil {
+			return relay.Result{}, err
+		}
+		defer stdin.Close()
+	} else {
+		command.Stdin = strings.NewReader(prompt)
+	}
 	stdout, err := command.StdoutPipe()
 	if err != nil {
 		return relay.Result{}, err
@@ -72,6 +88,24 @@ func (e Executor) Execute(ctx context.Context, execution relay.Execution) (relay
 	}
 	if err := command.Start(); err != nil {
 		return relay.Result{}, fmt.Errorf("relay claude: start: %w", err)
+	}
+	reaped := false
+	defer func() {
+		if !reaped {
+			stop()
+			_ = command.Wait()
+		}
+	}()
+	var input *json.Encoder
+	if interactive {
+		input = json.NewEncoder(stdin)
+		if err := input.Encode(map[string]any{
+			"type":               "user",
+			"message":            map[string]string{"role": "user", "content": prompt},
+			"parent_tool_use_id": nil,
+		}); err != nil {
+			return relay.Result{}, err
+		}
 	}
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 64<<10), 4<<20)
@@ -96,6 +130,11 @@ func (e Executor) Execute(ctx context.Context, execution relay.Execution) (relay
 		if execution.Emit != nil {
 			execution.Emit(ctx, "runtime.claude."+typeName, event)
 		}
+		if typeName == "control_request" && interactive {
+			if err := respondClaudeApproval(ctx, execution.Interactions, line, input); err != nil {
+				return relay.Result{}, err
+			}
+		}
 		if typeName == "assistant" {
 			if text := claudeMessageText(event["message"]); text != "" {
 				finalMessage = text
@@ -106,6 +145,9 @@ func (e Executor) Execute(ctx context.Context, execution relay.Execution) (relay
 		}
 		if typeName == "result" {
 			sawResult = true
+			if stdin != nil {
+				_ = stdin.Close()
+			}
 			if value, _ := event["result"].(string); value != "" {
 				finalMessage = value
 			}
@@ -118,6 +160,7 @@ func (e Executor) Execute(ctx context.Context, execution relay.Execution) (relay
 		return relay.Result{}, fmt.Errorf("relay claude: read JSONL: %w", err)
 	}
 	waitErr := command.Wait()
+	reaped = true
 	if waitErr != nil {
 		if resuming && execution.FallbackPrompt != "" && ctx.Err() == nil && agentcli.ResumeUnavailable(stderr.String()) {
 			if execution.Emit != nil {

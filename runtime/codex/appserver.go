@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/KDF5000/relay"
@@ -19,7 +20,7 @@ import (
 )
 
 type rpcMessage struct {
-	ID     int             `json:"id,omitempty"`
+	ID     json.RawMessage `json:"id,omitempty"`
 	Method string          `json:"method,omitempty"`
 	Params json.RawMessage `json:"params,omitempty"`
 	Result json.RawMessage `json:"result,omitempty"`
@@ -108,10 +109,14 @@ func executeAppServer(ctx context.Context, config Config, execution relay.Execut
 	writeRequest := func(value any) error {
 		return json.NewEncoder(stdin).Encode(value)
 	}
+	handleMessage := func(message rpcMessage) error {
+		emitAppServerEvent(ctx, execution, fork.Name, message)
+		return respondAppServerApproval(ctx, execution.Interactions, message, writeRequest)
+	}
 	if err := writeRequest(map[string]any{"id": 1, "method": "initialize", "params": map[string]any{"clientInfo": map[string]string{"name": "relay", "version": "0.1"}, "capabilities": map[string]bool{"experimentalApi": true}}}); err != nil {
 		return relay.Result{}, err
 	}
-	if _, err := waitRPCResponse(decoder, 1, nil); err != nil {
+	if _, err := waitRPCResponse(decoder, 1, handleMessage); err != nil {
 		return relay.Result{}, appServerError(fork.Name, err, stderr.String())
 	}
 	if err := writeRequest(map[string]any{"method": "initialized", "params": map[string]any{}}); err != nil {
@@ -139,7 +144,7 @@ func executeAppServer(ctx context.Context, config Config, execution relay.Execut
 	if err := writeRequest(map[string]any{"id": threadRequestID, "method": threadMethod, "params": threadParams}); err != nil {
 		return relay.Result{}, err
 	}
-	threadResponse, err := waitRPCResponse(decoder, threadRequestID, func(message rpcMessage) { emitAppServerEvent(ctx, execution, fork.Name, message) })
+	threadResponse, err := waitRPCResponse(decoder, threadRequestID, handleMessage)
 	if err != nil && resuming {
 		if execution.Emit != nil {
 			execution.Emit(ctx, "runtime."+fork.Name+".thread.resume_failed", map[string]string{"thread_id": execution.RuntimeSessionID, "error": err.Error()})
@@ -156,7 +161,7 @@ func executeAppServer(ctx context.Context, config Config, execution relay.Execut
 		if err := writeRequest(map[string]any{"id": threadRequestID, "method": threadMethod, "params": threadParams}); err != nil {
 			return relay.Result{}, err
 		}
-		threadResponse, err = waitRPCResponse(decoder, threadRequestID, func(message rpcMessage) { emitAppServerEvent(ctx, execution, fork.Name, message) })
+		threadResponse, err = waitRPCResponse(decoder, threadRequestID, handleMessage)
 	}
 	if err != nil {
 		return relay.Result{}, appServerError(fork.Name, err, stderr.String())
@@ -201,7 +206,7 @@ func executeAppServer(ctx context.Context, config Config, execution relay.Execut
 			}
 			return relay.Result{}, fmt.Errorf("relay %s: read app-server stream: %w", fork.Name, err)
 		}
-		if rpc.ID == turnRequestID {
+		if rpc.isResponseTo(turnRequestID) {
 			if rpc.Error != nil {
 				return relay.Result{}, errors.New(rpc.Error.Message)
 			}
@@ -218,7 +223,9 @@ func executeAppServer(ctx context.Context, config Config, execution relay.Execut
 			turnStarted = true
 			continue
 		}
-		emitAppServerEvent(ctx, execution, fork.Name, rpc)
+		if err := handleMessage(rpc); err != nil {
+			return relay.Result{}, err
+		}
 		if !belongsToMainTurn(rpc.Params, threadID, turnID) {
 			// Subagent threads emit their own item/agentMessage/delta,
 			// item/completed, and turn/completed notifications on the same
@@ -299,7 +306,11 @@ func executeAppServer(ctx context.Context, config Config, execution relay.Execut
 	return result, nil
 }
 
-func waitRPCResponse(decoder *json.Decoder, id int, onNotification func(rpcMessage)) (json.RawMessage, error) {
+func (m rpcMessage) isResponseTo(id int) bool {
+	return m.Method == "" && string(m.ID) == strconv.Itoa(id)
+}
+
+func waitRPCResponse(decoder *json.Decoder, id int, onNotification func(rpcMessage) error) (json.RawMessage, error) {
 	for {
 		var message rpcMessage
 		if err := decoder.Decode(&message); err != nil {
@@ -308,9 +319,11 @@ func waitRPCResponse(decoder *json.Decoder, id int, onNotification func(rpcMessa
 			}
 			return nil, fmt.Errorf("read app-server stream: %w", err)
 		}
-		if message.ID != id {
+		if !message.isResponseTo(id) {
 			if onNotification != nil {
-				onNotification(message)
+				if err := onNotification(message); err != nil {
+					return nil, err
+				}
 			}
 			continue
 		}

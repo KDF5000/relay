@@ -899,8 +899,10 @@ func (s *Store) ResolveInteraction(ctx context.Context, id string, response json
 	// Event sequences are allocated while holding the Run row lock. Follow
 	// transition's Run -> Interaction lock order to avoid both sequence races
 	// with Node event delivery and deadlocks with Get/CreateInteraction.
-	var runID string
-	err = tx.QueryRow(ctx, `SELECT r.id FROM relay_runs r WHERE ($2='' OR r.tenant_id=$2) AND ($3='' OR r.project_id=$3) AND EXISTS(SELECT 1 FROM relay_interactions i WHERE i.id=$1 AND i.run_id=r.id) FOR UPDATE OF r`, id, tenant, project).Scan(&runID)
+	var runID, attemptID string
+	var status relay.RunStatus
+	var cancelRequestedAt *time.Time
+	err = tx.QueryRow(ctx, `SELECT r.id,r.current_attempt_id,r.status,r.cancel_requested_at FROM relay_runs r WHERE ($2='' OR r.tenant_id=$2) AND ($3='' OR r.project_id=$3) AND EXISTS(SELECT 1 FROM relay_interactions i WHERE i.id=$1 AND i.run_id=r.id) FOR UPDATE OF r`, id, tenant, project).Scan(&runID, &attemptID, &status, &cancelRequestedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return relay.Interaction{}, controlplane.ErrNotFound
 	}
@@ -915,7 +917,7 @@ func (s *Store) ResolveInteraction(ctx context.Context, id string, response json
 	if err != nil {
 		return relay.Interaction{}, err
 	}
-	if value.State != "pending" {
+	if value.State != "pending" || value.AttemptID != attemptID || status != relay.RunRunning || cancelRequestedAt != nil {
 		return relay.Interaction{}, controlplane.ErrInvalidTransition
 	}
 	now := time.Now().UTC()

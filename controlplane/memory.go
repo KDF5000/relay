@@ -617,7 +617,7 @@ func (s *MemoryStorage) ResolveInteraction(_ context.Context, id string, respons
 	if (tenant != "" && run.TenantID != tenant) || (project != "" && run.ProjectID != project) {
 		return relay.Interaction{}, ErrNotFound
 	}
-	if value.State != "pending" {
+	if value.State != "pending" || value.AttemptID != run.Attempt.ID || run.Status != relay.RunRunning || run.CancelRequestedAt != nil {
 		return relay.Interaction{}, ErrInvalidTransition
 	}
 	now := time.Now().UTC()
