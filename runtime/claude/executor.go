@@ -59,7 +59,7 @@ func (e Executor) Execute(ctx context.Context, execution relay.Execution) (relay
 	if len(run.ImagePaths) > 0 {
 		prompt += "\nInput images:\n@" + strings.Join(run.ImagePaths, "\n@") + "\n"
 	}
-	env := agentcli.Environment(config, run, "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN")
+	env := claudeEnvironment(config, run)
 	processCtx, stop := context.WithCancel(ctx)
 	defer stop()
 	command, err := runtimesandbox.BuildExecCommand(processCtx, config.Sandbox, execution, run.WorkDir, env, binary, args...)
@@ -223,4 +223,9 @@ func ProbeVersion(ctx context.Context, binary string) (string, error) {
 		return "", fmt.Errorf("relay claude: probe version: %w: %s", err, output)
 	}
 	return runtimecodex.ParseVersionOutput(string(output)), nil
+}
+
+func claudeEnvironment(config Config, run agentcli.Run) []string {
+	return agentcli.Environment(config, run,
+		"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR")
 }

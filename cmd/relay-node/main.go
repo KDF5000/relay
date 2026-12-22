@@ -221,6 +221,7 @@ func main() {
 					item.Version = detected
 				}
 			}
+			discoverRuntimeModels(item, "claude")
 			executors[item.Provider] = runtimeclaude.Executor{Config: agentConfig(*item)}
 		} else if isPi(*item) {
 			if item.Command == "" {
@@ -554,6 +555,8 @@ func refreshModelCatalog(item *runtimeConfig) {
 		discoverRuntimeModels(item, "antigravity")
 	} else if isTrae(*item) {
 		discoverRuntimeModels(item, "trae")
+	} else if isClaude(*item) {
+		discoverRuntimeModels(item, "claude")
 	} else if item.Kind == "codex" || (item.Kind == "" && item.Provider == "codex") {
 		discoverRuntimeModels(item, "codex")
 	}
@@ -569,6 +572,8 @@ func discoverRuntimeModels(item *runtimeConfig, kind string) {
 	)
 	if kind == "antigravity" {
 		models, err = runtimeantigravity.ProbeModels(ctx, antigravityConfig(*item))
+	} else if kind == "claude" {
+		models, err = runtimeclaude.ProbeModels(ctx, agentConfig(*item))
 	} else if kind == "opencode" {
 		models, err = runtimeopencode.ProbeModels(ctx, agentConfig(*item))
 	} else if kind == "qoder" {
